@@ -1,0 +1,81 @@
+#!/bin/bash
+# <wtl> project: legion-hackintosh | file: tools/legion-hybrid | author: watchthelight </wtl>
+# legion-hybrid: hybrid-graphics actions on the Legion 5 15IAX10 over the LegionHybrid kext (sysctl debug.legionhybrid).
+#   legion-hybrid probe              read-only: mux state, NVIDIA _DSM support and caps, EC flags, RP01 link, dGPU on PCI
+#   legion-hybrid mux                which GPU drives the panel (MXDS(0): 1 iGPU, 2 dGPU)
+#   legion-hybrid on --yes           Hybrid mode: bring the RTX 5070 up the way NVIDIA's driver does (needs legionhybrid=arm)
+#   legion-hybrid mux-set igpu|dgpu --yes   flip the panel mux (needs legionhybrid=arm; the target GPU must drive the panel)
+# Run as root. Every step is logged to /Users/Shared/legion-diag/legion-hybrid.log.
+set -u
+PXSX=/_SB/PC00/RP01@60000/PXSX@0
+EDP1=$PXSX/EDP1@8000a450
+EC0=/_SB/PC00/LPCB@1f0000/EC0
+JT=CBECA351-067B-4924-9CBD-B46B00B86F34
+LOG=/Users/Shared/legion-diag/legion-hybrid.log
+mkdir -p "$(dirname "$LOG")"
+
+sysctl -n debug.legionhybrid_armed >/dev/null 2>&1 || { echo "LegionHybrid kext not loaded"; exit 2; }
+seen=$(sysctl -n debug.legionhybrid_log | wc -c)
+
+# run one kext command, print and log the lines it added
+lh() {
+    sysctl debug.legionhybrid="$*" >/dev/null || return 1
+    local now; now=$(sysctl -n debug.legionhybrid_log)
+    printf '%s' "$now" | tail -c +$((seen + 1)) | tee -a "$LOG"
+    seen=$(printf '%s' "$now" | wc -c)
+}
+# the last result value the kext logged ("... -> 0x0 0x2" or "... buf[4] 01 00 00 00")
+last() { sysctl -n debug.legionhybrid_log | tail -1 | sed -E 's/.* -> 0x[0-9a-f]+ //'; }
+armed() { [ "$(sysctl -n debug.legionhybrid_armed)" = 1 ] || { echo "refused: boot with legionhybrid=arm first"; exit 3; }; }
+yes_given() { for a in "$@"; do [ "$a" = --yes ] && return 0; done; echo "refused: add --yes (this changes hardware state)"; exit 3; }
+
+mux_state() { lh eval "$EDP1" MXDS 0 >/dev/null; last; }
+
+case "${1:-}" in
+probe)
+    echo "== $(date '+%F %T') probe" >>"$LOG"
+    lh probe ;;
+mux)
+    s=$(mux_state)
+    case "$s" in 0x1) echo "panel on the iGPU (MXDS 1)";; 0x2) echo "panel on the dGPU (MXDS 2)";; *) echo "MXDS returned $s";; esac ;;
+on)
+    armed; yes_given "$@"
+    echo "== $(date '+%F %T') on" >>"$LOG"
+    [ "$(mux_state)" = 0x1 ] || { echo "refused: the panel is not on the iGPU (Hybrid mode only)"; exit 4; }
+    lh nv | grep -q ": yes" && { echo "the RTX 5070 is already on PCI"; exit 0; }
+    lh probe
+    # 1. Lenovo EC: re-attach request (WEJF(4,0), as GZFD.HTPE does), so PXP._ON stops refusing (HPFF must read 0)
+    lh eval "$EC0" WEJF 4 0
+    lh eval "$EC0" REJF 2
+    [ "$(last)" = 0x0 ] || { echo "HPFF still set after WEJF(4,0): stopping before any power change"; exit 5; }
+    # 2. clear RP01 Link Disable first: N-203/N-207 ran PXP._ON with it set, so the firmware's L23D retrain could not work
+    lh ldis 0
+    # 3. the firmware's own power-on: PXP._ON runs PON_, GC6O, L23D (retrain) and polls the vendor id
+    lh eval "$PXSX" '\_SB.PC00.RP01.PXP._ON'
+    # 4. data link active on RP01 (Link Status bit 13), up to 2 s
+    ok=0
+    for i in $(seq 1 20); do
+        v=$(lh cfg /PC00@0/RP01@60000 0x52 2 | sed -nE 's/.*= (0x[0-9a-f]+)/\1/p')
+        if [ -n "$v" ] && [ $(( v & 0x2000 )) -ne 0 ]; then ok=1; break; fi
+        sleep 0.1
+    done
+    if [ $ok = 0 ]; then
+        # never leave the GPU powered without a link (I-093): the firmware's full off, GC6I + POFF
+        echo "link did not come up: PXP._OFF"
+        lh eval "$PXSX" '\_SB.PC00.RP01.PXP._OFF'
+        lh probe
+        exit 5
+    fi
+    # 5. enumerate and wait for NVRM's device
+    lh rescan
+    for i in $(seq 1 50); do lh nv | grep -q ": yes" && { echo "RTX 5070 on PCI"; lh probe; exit 0; }; sleep 0.2; done
+    echo "link is up but no NVIDIA device after the rescan"; lh probe; exit 6 ;;
+mux-set)
+    armed; yes_given "$@"
+    case "${2:-}" in igpu) a=0x01;; dgpu) a=0x11;; *) echo "mux-set igpu|dgpu --yes"; exit 1;; esac
+    echo "== $(date '+%F %T') mux-set $2" >>"$LOG"
+    lh eval "$EDP1" MXDS "$a"
+    mux_state ;;
+*)
+    sed -n '3,8p' "$0" | sed 's/^# //' ;;
+esac

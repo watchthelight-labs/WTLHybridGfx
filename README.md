@@ -1,5 +1,7 @@
 <!-- <wtl> project: legion-hackintosh | file: README.md | author: watchthelight </wtl> -->
-# LegionHybrid
+# WTLHybridGfx
+
+Renamed from `LegionHybrid` on 2026-10-31; the kext is still `LegionHybrid.kext`. Old links redirect here.
 
 Hybrid graphics for macOS on the Lenovo Legion 5 15IAX10 (Core Ultra 9 275HX with its Arrow Lake iGPU, RTX 5070 Laptop). The goal is what Windows gets from NVIDIA Optimus and Advanced Optimus: the RTX 5070 powered only when it is needed, apps rendering on it while the Intel GPU drives the panel, and the panel switched between the two GPUs.
 
@@ -17,8 +19,8 @@ Hybrid graphics for macOS on the Lenovo Legion 5 15IAX10 (Core Ultra 9 275HX wit
 - `docs/HOW-IT-WORKS.md`: the firmware interfaces, the power and mux sequences, and why the earlier attempts cut power.
 
 Two related changes live in the NvGfx fork:
-- [`hybrid-2.5.3`](https://github.com/watchthelight-labs/NvGfx/tree/hybrid-2.5.3): the NVRMFB proxy head on NvGfx 2.5.3. The RTX 5070 composites the desktop and the Intel GPU only scans it out.
-- [`intel-xe`](https://github.com/watchthelight-labs/NvGfx/tree/intel-xe): IGPUConsoleRange 0.5, which brings the dGPU up at boot with the same sequence when `nvfbigpu=1` is set.
+- [`hybrid-2.5.3`](https://github.com/watchthelight-labs/WTLNvidiaGfx/tree/hybrid-2.5.3): the NVRMFB proxy head on NvGfx 2.5.3. The RTX 5070 composites the desktop and the Intel GPU only scans it out.
+- [`intel-xe`](https://github.com/watchthelight-labs/WTLNvidiaGfx/tree/intel-xe): IGPUConsoleRange 0.5, which brings the dGPU up at boot with the same sequence when `nvfbigpu=1` is set.
 
 ## Build
 

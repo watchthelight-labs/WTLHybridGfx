@@ -19,4 +19,5 @@ clang++ -std=c++17 -O1 -g -Wall -Wno-unused-parameter -Wno-unused-function -Wno-
 "$OUT/kext_test"
 bash script_test.sh
 bash docs_test.sh
+bash build_test.sh
 echo "all host tests passed"

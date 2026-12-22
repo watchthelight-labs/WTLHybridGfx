@@ -7,7 +7,7 @@ in section 4. Confidence per claim: High / Medium / Low / Unverified.
 
 ## 1. What the firmware gives us
 
-All in `the Legion ACPI dump (research repo, N-13 sysreport) ` (BIOS S2CN26WW). Offsets are file offsets.
+All in the Legion's ACPI tables (BIOS S2CN26WW, SSDT-18 and SSDT-21). Offsets are file offsets.
 
 | Interface | Where | What it is | Confidence |
 |---|---|---|---|
@@ -37,9 +37,12 @@ expected 1. Confidence: High for the code and the Discrete reading, Medium for t
 
 ## 2. What the earlier attempts tell us (N-202 to N-207)
 
-- In Hybrid, Lenovo's EC detaches the dGPU (GZFD.HTPL, HPFF) and `PXP._ON` refuses while HPFF is set or DSMF == 2.
+- `PXP._ON` does nothing while HPFF is set, unless DSMF == 2 (GZFD.HTPL sets HPFF). N-206 read IGPS 0 and HPFF 0 in Hybrid,
+  so the dGPU is not detached there, only powered off, and `_ON` takes its normal branch.
 - Calling Lenovo's attach (WEJF(4,0), PXP._ON, Notify) powered the GPU but the link never trained: RP01 Link Disable
-  (LDIS) was set after boot by IOPCIFamily, and clearing it was not enough. Three tries ended in a power cut (I-093).
+  (LDIS) was set after boot (reading IOPCIBridge.cpp points to IOPCIFamily), and clearing it first (N-207) was not
+  enough. Three tries ended in a power cut (I-093). In N-207 the firmware's power-off after the failure did not remove
+  power: `POFF` drops power only when `GPPR()` returns 1.
 - None of them used `GC6O` / the JT `_DSM`, which is the path NVIDIA's driver uses to bring a powered-down GPU back,
   including the L2/L3 exit and LTR restore. That is the untried route.
 
@@ -127,8 +130,9 @@ testable on its own and keeps today's Discrete setup as the fallback.
    IGPS, DSMF) and RP01 LDIS/PSTA. Needs `_DSM` with buffer/UUID arguments in the evaluator (IGPUConsoleRange 0.5).
 2. **dGPU on in Hybrid, done the NVIDIA way (one guarded boot).** EC first (IGPUMode 0 + NotifyDGPUStatus(1), as LLT),
    then JT POWERCONTROL exit (or `_PR3._ON` + `L23D`), poll config for 10DE, restore LTR, clear AER, then rescan.
-   Never write Link Disable by hand. This is the step that failed three times as raw `PXP._ON` (I-093, power cuts), so
-   it needs Bash's OK and the power-cut caveat.
+   This is the step that failed three times as raw `PXP._ON` (I-093, power cuts). Only N-207 cleared Link Disable first.
+   `PXP._ON` waits for the vendor id without a time limit, and the power-off fallback is not proven. `legion-hybrid on`
+   is similar (not run on hardware), so it needs `--yes` and `--i-accept-power-cut`.
 3. **Render offload.** With the RTX 5070 on PCI and the panel on the iGPU, NvGfx already runs headless: Metal apps can
    pick the NVIDIA device, frames are copied to the iGPU's WindowServer. Works with IONDRV on the iGPU today.
 4. **Accelerated Hybrid desktop.** NvGfx proxy head (`nvfbigpu`): NVIDIA composites the whole desktop and copies each

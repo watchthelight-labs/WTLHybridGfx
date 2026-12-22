@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `legion-hybrid on` needs a second flag, `--i-accept-power-cut`, on top of `--yes` and `legionhybrid=arm`. It is the sequence that ended in a hard power cut each time it was tried. The README, HOW-IT-WORKS and RESEARCH no longer promise a working power-off fallback or a different order from the failed tests. `PXP._ON` waits for the GPU's vendor id with no limit, so the 2 s wait and the fallback may not be reached. Not run on hardware.
 - `legion-hybrid` follows the kernel log by an absolute byte offset (new `debug.legionhybrid_logbase`), keeps it in a file so calls inside pipes and `$(...)` no longer lose it, and `last()` reads the result of its own command. Before, `legion-hybrid.log` could miss lines after the ring wrapped or repeat lines, and a watcher line or the blank last line of `sysctl -n` could be taken for a result. `LEGION_HYBRID_LOG` sets the log file. Not run on hardware.
 - New sysctl `debug.legionhybrid_logbase`: bytes dropped from the front of the 8 KiB log ring so far. The log is read under its own lock, and the link watcher no longer waits for a running command to log. Not run on hardware.
 - `_stop` no longer calls `thread_call_cancel_wait`, which only the private kernel interface exports and a third-party kext cannot link. It sets a stop flag, cancels, waits for a running callback and frees the call, retrying while the call is queued. Not run on hardware.

@@ -3,7 +3,8 @@
 # legion-hybrid: hybrid-graphics actions on the Legion 5 15IAX10 over the LegionHybrid kext (sysctl debug.legionhybrid).
 #   legion-hybrid probe              read-only: mux state, NVIDIA _DSM support and caps, EC flags, RP01 link, dGPU on PCI
 #   legion-hybrid mux                which GPU drives the panel (MXDS(0): 1 iGPU, 2 dGPU)
-#   legion-hybrid on --yes           Hybrid mode: bring the RTX 5070 up the way NVIDIA's driver does (needs legionhybrid=arm)
+#   legion-hybrid on --yes --i-accept-power-cut   Hybrid mode: power the RTX 5070 through the firmware (needs legionhybrid=arm).
+#                                    Not run on hardware; earlier hand-made tries ended in a hard power cut and the PXP._OFF fallback is not proven. Read the README.
 #   legion-hybrid mux-set igpu|dgpu --yes   flip the panel mux (needs legionhybrid=arm; the target GPU must drive the panel)
 # Run as root. Every step is logged to /Users/Shared/legion-diag/legion-hybrid.log (LEGION_HYBRID_LOG changes the file).
 set -u
@@ -62,7 +63,15 @@ lh() {
 # the last result value the last command logged ("... -> 0x0 0x2" or "... buf[4] 01 00 00 00"); watcher lines are skipped
 last() { grep ' -> 0x' "$OUT" | tail -1 | sed -E 's/.* -> 0x[0-9a-f]+ //'; }
 armed() { [ "$(sysctl -n debug.legionhybrid_armed)" = 1 ] || { echo "refused: boot with legionhybrid=arm first"; exit 3; }; }
-yes_given() { for a in "$@"; do [ "$a" = --yes ] && return 0; done; echo "refused: add --yes (this changes hardware state)"; exit 3; }
+flag_given() { local f=$1; shift; for a in "$@"; do [ "$a" = "$f" ] && return 0; done; return 1; }
+yes_given() { flag_given --yes "$@" || { echo "refused: add --yes (this changes hardware state)"; exit 3; }; }
+# on has not been run on hardware, and the same kind of power-on ended in a hard power cut in earlier tests; see the README
+power_cut_given() {
+    flag_given --i-accept-power-cut "$@" && return 0
+    echo "refused: 'on' powers the RTX 5070 and may bring up no link. The same kind of power-on ended in a hard power cut"
+    echo "in earlier tests on this laptop, and this script has not been run on hardware. The PXP._OFF fallback is not proven to work. Back up first, then add --i-accept-power-cut as well."
+    exit 3
+}
 
 mux_state() { lh eval "$EDP1" MXDS 0 >/dev/null; last; }
 
@@ -74,7 +83,7 @@ mux)
     s=$(mux_state)
     case "$s" in 0x1) echo "panel on the iGPU (MXDS 1)";; 0x2) echo "panel on the dGPU (MXDS 2)";; *) echo "MXDS returned $s";; esac ;;
 on)
-    armed; yes_given "$@"
+    armed; yes_given "$@"; power_cut_given "$@"
     echo "== $(date '+%F %T') on" >>"$LOG"
     [ "$(mux_state)" = 0x1 ] || { echo "refused: the panel is not on the iGPU (Hybrid mode only)"; exit 4; }
     lh nv | grep -q ": yes" && { echo "the RTX 5070 is already on PCI"; exit 0; }
@@ -85,7 +94,9 @@ on)
     [ "$(last)" = 0x0 ] || { echo "HPFF still set after WEJF(4,0): stopping before any power change"; exit 5; }
     # 2. clear RP01 Link Disable first: N-203/N-207 ran PXP._ON with it set, so the firmware's L23D retrain could not work
     lh ldis 0
-    # 3. the firmware's own power-on: PXP._ON runs PON_, GC6O, L23D (retrain) and polls the vendor id
+    # 3. the firmware's own power-on: PXP._ON runs PON_, GC6O, L23D (retrain) and then waits for the vendor id with
+    #    no time limit (Sleep(1) loop in the AML). If the link never trains, this call does not return, so the 2 s
+    #    wait and the fallback below may never run; a hang here is followed by a power cut within seconds.
     lh eval "$PXSX" '\_SB.PC00.RP01.PXP._ON'
     # 4. data link active on RP01 (Link Status bit 13), up to 2 s
     ok=0
@@ -95,8 +106,9 @@ on)
         sleep 0.1
     done
     if [ $ok = 0 ]; then
-        # never leave the GPU powered without a link (I-093): the firmware's full off, GC6I + POFF
-        echo "link did not come up: PXP._OFF"
+        # best effort only, not proven: POFF drops power only when the firmware's GPPR() returns 1, and the same call
+        # left the GPU powered after a failed power-on in an earlier test
+        echo "link did not come up: PXP._OFF (not proven to remove power)"
         lh eval "$PXSX" '\_SB.PC00.RP01.PXP._OFF'
         lh probe
         exit 5
@@ -112,5 +124,5 @@ mux-set)
     lh eval "$EDP1" MXDS "$a"
     mux_state ;;
 *)
-    sed -n '3,8p' "$0" | sed 's/^# //' ;;
+    sed -n '3,9p' "$0" | sed 's/^# //' ;;
 esac

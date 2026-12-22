@@ -23,7 +23,14 @@ check "probe runs without flags" $((rc != 0))
 fresh; out=$(hy mux); rc=$?
 check "mux reads the panel state: $out" $([ "$out" = "panel on the iGPU (MXDS 1)" ] && echo 0 || echo 1)
 
-# on runs the whole sequence only with both flags
+# on needs --yes and --i-accept-power-cut, and nothing may reach the kext before both are there
+fresh; out=$(hy on 2>&1); rc=$?
+check "on without flags is refused (exit 3)" $((rc != 3)); check "on without flags sends no command" $(changed && echo 1 || echo 0)
+fresh; out=$(hy on --yes 2>&1); rc=$?
+check "on --yes alone is refused (exit 3)" $((rc != 3)); check "on --yes alone sends no state-changing command" $(changed && echo 1 || echo 0)
+check "the refusal names the second flag" $(echo "$out" | grep -q -- '--i-accept-power-cut' && echo 0 || echo 1)
+fresh; out=$(hy on --i-accept-power-cut 2>&1); rc=$?
+check "on with only the power-cut flag is refused (exit 3)" $((rc != 3)); check "on with only the power-cut flag sends no state-changing command" $(changed && echo 1 || echo 0)
 fresh; out=$(LH_FAKE_LINK=up LH_FAKE_NV_AFTER=3 hy on --yes --i-accept-power-cut 2>&1); rc=$?
 check "on with both flags and a link comes up (exit 0)" $((rc != 0)); check "on with both flags calls PXP._ON" $(grep -q 'PXP._ON' "$T/commands.txt" && echo 0 || echo 1)
 fresh; out=$(LH_FAKE_LINK=down hy on --yes --i-accept-power-cut 2>&1); rc=$?

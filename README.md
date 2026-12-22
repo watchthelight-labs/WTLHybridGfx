@@ -14,7 +14,7 @@ Hybrid graphics for macOS on the Lenovo Legion 5 15IAX10 (Core Ultra 9 275HX wit
   - `eval`, `dsm`, `cfg`, `link`, `nv`: single ACPI or PCI reads.
   - `rescan`, `ldis`, and any `eval`/`dsm` that changes state, only with the boot-arg `legionhybrid=arm`.
   - For the first five minutes after load it also logs every change of the root port's Link Control and Link Status, because something sets Link Disable after boot in Hybrid mode.
-- `tools/legion-hybrid`: the sequences, kept in a script so they can change without a new kext. Commands: `probe`, `mux`, `on --yes`, `mux-set igpu|dgpu --yes`. Every step is logged to `/Users/Shared/legion-diag/legion-hybrid.log`.
+- `tools/legion-hybrid`: the sequences, kept in a script so they can change without a new kext. Commands: `probe`, `mux`, `on --yes --i-accept-power-cut`, `mux-set igpu|dgpu --yes`. Every step is logged to `/Users/Shared/legion-diag/legion-hybrid.log`.
 - `docs/RESEARCH.md`: the full research behind it, with sources and confidence for each claim.
 - `docs/HOW-IT-WORKS.md`: the firmware interfaces, the power and mux sequences, and why the earlier attempts cut power.
 
@@ -32,12 +32,16 @@ It needs the Command Line Tools with the macOS 15.5 SDK (as for the other Legion
 
 ## Safety
 
-On this machine, an earlier attempt to power the dGPU in Hybrid mode left it powered without a PCIe link, and the laptop cut its own power. The `on` sequence:
-- refuses unless the panel is on the iGPU and the EC has released the GPU;
-- clears Link Disable first, then calls the firmware's own power-on;
-- waits two seconds for the link, and turns the GPU off again through the firmware if no link comes up.
+`legion-hybrid on` has not been run on hardware, and nothing shows yet that it is safe. The same kind of power-on, done by hand and through SSDT code in earlier tests, gave the RTX 5070 power but never brought the PCIe link up, and the laptop cut its own power each time. In the last of those tests Link Disable was cleared first. The script is similar to that last test, not a repeat of it: it calls the firmware's `PXP._ON` where the test ran the steps itself, it waits 2 s where the test waited 1 s, and it does not set Link Disable before the power-off. A GPU that has power but no link makes the laptop cut its own power within seconds. That can corrupt disks.
 
-Even so, run it only on a machine you can power-cycle.
+What `on` does:
+- refuses unless the panel is on the iGPU and the EC flag HPFF reads 0;
+- clears Link Disable, then calls the firmware's own power-on (`PXP._ON`);
+- waits two seconds for the link, and then calls the firmware's power-off (`PXP._OFF`) if no link came up.
+
+The last step is not a proven rollback. In an earlier test the firmware's power-off left the GPU powered: its AML only removes power when its `GPPR()` check returns 1. Also, `PXP._ON` waits for the GPU's vendor id with no time limit. If the link never trains, that call may never return, and the two-second wait and the power-off are not reached.
+
+So `on` needs three things: the boot-arg `legionhybrid=arm`, `--yes` and `--i-accept-power-cut`. Back up first, and run it only on a machine you can power-cycle.
 
 ## Other machines
 

@@ -11,8 +11,8 @@ Hybrid graphics for macOS on the Lenovo Legion 5 15IAX10 (Core Ultra 9 275HX wit
 
 - `kext/`: LegionHybrid.kext. It loads at boot and does nothing on its own. Commands go in through `sysctl debug.legionhybrid` and results come back in `debug.legionhybrid_log`:
   - `probe`: read-only. It reads the panel mux state, the support lists and capabilities of NVIDIA's `_DSM` interfaces (Optimus, JT/GC6, GPS, NBCI, PCIe), Lenovo's EC flags and the root port's link state.
-  - `eval`, `dsm`, `cfg`, `link`, `rescan`, `nv`: single ACPI or PCI reads.
-  - `ldis`, and any `eval`/`dsm` that changes state, only with the boot-arg `legionhybrid=arm`.
+  - `eval`, `dsm`, `cfg`, `link`, `nv`: single ACPI or PCI reads.
+  - `rescan`, `ldis`, and any `eval`/`dsm` that changes state, only with the boot-arg `legionhybrid=arm`.
   - For the first five minutes after load it also logs every change of the root port's Link Control and Link Status, because something sets Link Disable after boot in Hybrid mode.
 - `tools/legion-hybrid`: the sequences, kept in a script so they can change without a new kext. Commands: `probe`, `mux`, `on --yes`, `mux-set igpu|dgpu --yes`. Every step is logged to `/Users/Shared/legion-diag/legion-hybrid.log`.
 - `docs/RESEARCH.md`: the full research behind it, with sources and confidence for each claim.

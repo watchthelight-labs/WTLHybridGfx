@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- `rescan` is refused unless the boot-arg `legionhybrid=arm` is set, like `ldis`. It enumerates the root port, which publishes the GPU. Not run on hardware.
+
 ## 0.2 (2026-10-22)
 - `ldis 0|1` (armed only) and absolute-path evaluation of the dGPU power resource (`PXP._ON` / `_OFF` / `_STA`).
 - Link watcher: the root port's Link Control and Link Status, logged on every change for five minutes after load.

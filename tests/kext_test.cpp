@@ -101,9 +101,29 @@ static void testPciMatch() {
     CHECK(pciByAcpi(kRP01) == nullptr, "the GPU alone must not answer for the root port");
 }
 
+// rescan changes state, so it needs the arm boot-arg like ldis does
+static void testRescanGate() {
+    resetWorld();
+    IOPCIDevice *rp = addPci("IOACPIPlane:/_SB/PC00@0/RP01@60000");
+    run("rescan");
+    CHECK(rp->probes == 0, "rescan ran while not armed (%d probes)", rp->probes);
+    CHECK(logHas("refused"), "no refusal in the log");
+    run("ldis 0");
+    CHECK(logHas("ldis changes the root port"), "ldis not refused while not armed");
+    int before = rp->probes;
+    gArmed = true;
+    run("rescan");
+    CHECK(rp->probes == before + 1, "armed rescan did not run (%d probes)", rp->probes - before);
+    // reads stay open without arming
+    gArmed = false; gLogLen = 0; gLog[0] = 0;
+    run("link"); run("nv");
+    CHECK(!logHas("refused"), "a read command was refused");
+}
+
 int main(int argc, char **argv) {
     struct { const char *name; void (*fn)(); } tests[] = {
         { "pci", testPciMatch },
+        { "rescan", testRescanGate },
     };
     for (auto &t : tests)
         if (argc < 2 || !strcmp(argv[1], t.name)) { t.fn(); }

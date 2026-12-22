@@ -290,7 +290,11 @@ static void command(char *cmd)
     if (!strcmp(tok[0], "probe")) { probeAll(); return; }
     if (!strcmp(tok[0], "nv")) { lhLog("NVIDIA GPU on PCI: %s", nvidiaPresent() ? "yes" : "no"); return; }
     if (!strcmp(tok[0], "link")) { rp01Link(); return; }
-    if (!strcmp(tok[0], "rescan")) { rescanRp01(); return; }
+    if (!strcmp(tok[0], "rescan")) {	// a rescan under a powered root port publishes the GPU, so it needs arming
+        if (!gArmed) lhLog("refused: rescan enumerates the root port; boot with legionhybrid=arm");
+        else rescanRp01();
+        return;
+    }
     if (!strcmp(tok[0], "ldis") && nt == 2) {
         if (!gArmed) lhLog("refused: ldis changes the root port; boot with legionhybrid=arm");
         else setLdis(tok[1][0] == '1');
@@ -321,7 +325,7 @@ static void command(char *cmd)
         else dsm(tok[1], tok[2], rev, func, arg);
         return;
     }
-    lhLog("usage: probe | nv | link | rescan | ldis 0|1 | cfg <acpi suffix> <off> [w] | eval <path> <name> [ints] | "
+    lhLog("usage: probe | nv | link | rescan (armed) | ldis 0|1 (armed) | cfg <acpi suffix> <off> [w] | eval <path> <name> [ints] | "
           "dsm <path> <uuid> <rev> <func> [arg]");
 }
 

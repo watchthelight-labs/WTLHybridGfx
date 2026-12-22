@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `_stop` no longer calls `thread_call_cancel_wait`, which only the private kernel interface exports and a third-party kext cannot link. It sets a stop flag, cancels, waits for a running callback and frees the call, retrying while the call is queued. Not run on hardware.
 - `eval` and `dsm` stop with a log line when an argument object cannot be allocated, instead of dereferencing a null pointer.
 - A JT function 3 call counts as a read only when its whole argument is 0. Before, any value with bits 0 to 2 clear passed, but the firmware also acts on bits 14 to 18. Not run on hardware.
 - `debug.legionhybrid_armed` is read from an int now. It was a one-byte flag read as four bytes, so the value depended on what sat next to it. Not run on hardware.

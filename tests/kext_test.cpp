@@ -38,6 +38,7 @@ void IOLockUnlock(IOLock *) {}
 void IOLockFree(IOLock *l) { free(l); }
 void IOSleep(unsigned) {
     gSleeps++;
+    if (gWatchBusy > 0) gWatchBusy--;	// a running callback finishes meanwhile
 }
 bool PE_parse_boot_argn(const char *, void *buf, int) { if (!gBootArm) return false; strcpy((char *)buf, "arm"); return true; }
 thread_call_t thread_call_allocate(thread_call_func_t f, thread_call_param_t) { auto *c = new stub_thread_call; c->fn = f; return c; }
@@ -49,7 +50,6 @@ static bool stubCancel(thread_call_t c) {
     return was;
 }
 bool thread_call_cancel(thread_call_t c) { return stubCancel(c); }
-bool thread_call_cancel_wait(thread_call_t c) { return stubCancel(c); }
 bool thread_call_free(thread_call_t c) { if (c->pending) return false; c->freed = true; return true; }	// like xnu: refuses a queued call
 void clock_interval_to_deadline(uint32_t, uint32_t, uint64_t *dl) { *dl = 0; }
 uint64_t mach_absolute_time() { static uint64_t t = 1000000000ull; return t += 1000000; }
@@ -77,6 +77,7 @@ static IOPCIDevice *addPci(const char *acpiPath) {
 static void resetWorld() {
     gPci.clear(); gEvals.clear(); gEvalResult = 0; gRearmOnCancel = false; gSleeps = 0; gStubFailAlloc = false;
     gLogLen = 0; gLog[0] = 0; gArmed = false;;
+    gWatchBusy = 0;
 }
 static void run(const char *cmd) { char b[256]; snprintf(b, sizeof b, "%s", cmd); command(b); }
 static bool logHas(const char *s) { return strstr(gLog, s) != nullptr; }
@@ -156,6 +157,33 @@ static void testAllocFailure() {
     CHECK(gEvals.size() == 1, "the good call did not run");
 }
 
+// the watcher: stop must end with the call freed and no re-arm left behind, using only public thread_call calls
+static void testStop() {
+    resetWorld(); gBootArm = false;
+    _start(nullptr, nullptr);
+    thread_call_t c = gWatch;
+    CHECK(c && c->pending, "the watcher was not started");
+    gRearmOnCancel = true;	// a callback in flight re-arms right after the first cancel
+    _stop(nullptr, nullptr);
+    CHECK(c->freed, "the watcher call was not freed");
+    CHECK(!c->pending, "a pending call was left behind");
+    // a callback that is still running: stop waits for it before it frees the call
+    resetWorld(); gBootArm = false;
+    _start(nullptr, nullptr);
+    c = gWatch;
+    gWatchBusy = 3;
+    _stop(nullptr, nullptr);
+    CHECK(c->freed && !c->pending, "the watcher was not freed with a running callback");
+    CHECK(gSleeps >= 3, "stop did not wait for the running callback (%d sleeps)", gSleeps);
+    // a callback that thread_call has dequeued but that has not raised its busy count yet is invisible to stop:
+    // stop must give it a short grace period after the call is freed, even when nothing looked busy
+    resetWorld(); gBootArm = false; gSleeps = 0;
+    _start(nullptr, nullptr);
+    c = gWatch;
+    _stop(nullptr, nullptr);
+    CHECK(c->freed && gSleeps >= 1, "stop left no grace period after freeing an idle watcher (%d sleeps)", gSleeps);
+}
+
 int main(int argc, char **argv) {
     struct { const char *name; void (*fn)(); } tests[] = {
         { "pci", testPciMatch },
@@ -163,6 +191,7 @@ int main(int argc, char **argv) {
         { "armed", testArmedType },
         { "dsm", testReadOnlyDsm },
         { "alloc", testAllocFailure },
+        { "stop", testStop },
     };
     for (auto &t : tests)
         if (argc < 2 || !strcmp(argv[1], t.name)) { t.fn(); }

@@ -190,9 +190,17 @@ static void setLdis(bool on)
 
 // N-207 found Link Disable set some time after boot; this records when, so the culprit can be named
 static thread_call_t gWatch;
+static void watchStep();
 static int gWatchLeft;
+static volatile int gWatchStop, gWatchBusy;	// _stop sets the first; the callback holds the second while it runs
 static uint32_t gWatchLast = 0xffffffff;
 static void watchFire(thread_call_param_t, thread_call_param_t)
+{
+    __atomic_add_fetch(&gWatchBusy, 1, __ATOMIC_SEQ_CST);
+    if (!__atomic_load_n(&gWatchStop, __ATOMIC_SEQ_CST)) watchStep();
+    __atomic_sub_fetch(&gWatchBusy, 1, __ATOMIC_SEQ_CST);
+}
+static void watchStep()
 {
     if (IOPCIDevice *rp = pciByAcpi(kRP01)) {
         uint32_t v = (uint32_t)rp->configRead16(0x50) | ((uint32_t)rp->configRead16(0x52) << 16);
@@ -204,7 +212,7 @@ static void watchFire(thread_call_param_t, thread_call_param_t)
         }
         rp->release();
     }
-    if (--gWatchLeft > 0) {
+    if (--gWatchLeft > 0 && !__atomic_load_n(&gWatchStop, __ATOMIC_SEQ_CST)) {
         uint64_t dl; clock_interval_to_deadline(500, kMillisecondScale, &dl);
         thread_call_enter_delayed(gWatch, dl);
     }
@@ -376,17 +384,31 @@ extern "C" kern_return_t _start(kmod_info_t *, void *)
     if (!gLock) return KERN_FAILURE;
     gArmed = PE_parse_boot_argn("legionhybrid", v, sizeof v) && !strncmp(v, "arm", 3);
     lhRegister();
+    lhLog("LegionHybrid 0.2 loaded, %s", gArmed ? "ARMED (state-changing commands allowed)" : "read-only");
+    gWatchStop = 0;
     if ((gWatch = thread_call_allocate(watchFire, nullptr)) != nullptr) {
         gWatchLeft = 600;	// 5 minutes at 500 ms
         thread_call_enter(gWatch);
     }
-    lhLog("LegionHybrid 0.2 loaded, %s", gArmed ? "ARMED (state-changing commands allowed)" : "read-only");
     return KERN_SUCCESS;
 }
 extern "C" kern_return_t _stop(kmod_info_t *, void *)
 {
     lhUnregister();
-    if (gWatch) { gWatchLeft = 0; thread_call_cancel_wait(gWatch); thread_call_free(gWatch); }
+    if (gWatch) {
+        // thread_call_cancel_wait is private KPI. In its place: stop the callback from re-arming, cancel, wait until
+        // it is not running, and free; thread_call_free refuses while the call is still queued, so try again.
+        __atomic_store_n(&gWatchStop, 1, __ATOMIC_SEQ_CST);
+        for (;;) {
+            thread_call_cancel(gWatch);
+            if (__atomic_load_n(&gWatchBusy, __ATOMIC_SEQ_CST) == 0 && thread_call_free(gWatch)) break;
+            IOSleep(10);
+        }
+        gWatch = nullptr;
+        // a callback that thread_call has dequeued but that has not raised gWatchBusy yet is not seen above, and
+        // thread_call_free does not wait for it. Give it time to finish; this narrows the race, it does not close it.
+        IOSleep(10);
+    }
     IOLockFree(gLock);
     return KERN_SUCCESS;
 }

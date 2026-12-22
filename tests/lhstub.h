@@ -112,7 +112,6 @@ thread_call_t thread_call_allocate(thread_call_func_t, thread_call_param_t);
 bool thread_call_enter(thread_call_t);
 bool thread_call_enter_delayed(thread_call_t, uint64_t);
 bool thread_call_cancel(thread_call_t);
-bool thread_call_cancel_wait(thread_call_t);
 bool thread_call_free(thread_call_t);
 void clock_interval_to_deadline(uint32_t, uint32_t, uint64_t *);
 uint64_t mach_absolute_time();

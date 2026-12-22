@@ -130,7 +130,7 @@ static IOPCIDevice *pciByAcpi(const char *suffix)
             while (OSObject *o = it->getNextObject()) {
                 IOPCIDevice *d = OSDynamicCast(IOPCIDevice, o);
                 OSString *ap = d ? OSDynamicCast(OSString, d->getProperty("acpi-path")) : nullptr;
-                if (ap && strnstr(ap->getCStringNoCopy(), suffix, ap->getLength() + 1)) { found = d; found->retain(); break; }
+                if (ap && strnstr((char *)ap->getCStringNoCopy(), suffix, ap->getLength() + 1)) { found = d; found->retain(); break; }
             }
             it->release();
         }

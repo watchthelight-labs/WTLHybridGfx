@@ -22,7 +22,11 @@ static void lhRegister(); static void lhUnregister();
 extern "C" kern_return_t _start(kmod_info_t *ki, void *d); extern "C" kern_return_t _stop(kmod_info_t *ki, void *d);
 extern "C" { KMOD_EXPLICIT_DECL(org.watchthelight.LegionHybrid, "0.2", _start, _stop) }
 
-static char gLog[8192]; static size_t gLogLen; static IOLock *gLock; static int gArmed;	// int, because sysctl reads it as one
+// gLog is a ring: when it is full the oldest bytes go. gLogBase counts every byte dropped so far, so a reader that
+// remembers an absolute offset (bytes written since load) can tell what it missed. gLogLock guards both; gLock only
+// serialises commands and can be held for a long time by an ACPI call, so the log must not wait for it.
+static char gLog[8192]; static size_t gLogLen; static uint64_t gLogBase; static IOLock *gLogLock;
+static IOLock *gLock; static int gArmed;	// int, because sysctl reads it as one
 
 static void lhLog(const char *fmt, ...) __printflike(1, 2);
 static void lhLog(const char *fmt, ...)
@@ -32,11 +36,13 @@ static void lhLog(const char *fmt, ...)
     char e[360]; int n = snprintf(e, sizeof e, "%llu.%03llu %s\n", ms / 1000, ms % 1000, line);
     if (n <= 0) return;
     size_t k = (size_t)n < sizeof e ? (size_t)n : sizeof e - 1;
+    IOLockLock(gLogLock);
     if (gLogLen + k >= sizeof gLog) {
         size_t drop = gLogLen + k - sizeof gLog + 2048; if (drop > gLogLen) drop = gLogLen;
-        memmove(gLog, gLog + drop, gLogLen - drop); gLogLen -= drop;
+        memmove(gLog, gLog + drop, gLogLen - drop); gLogLen -= drop; gLogBase += drop;
     }
     memcpy(gLog + gLogLen, e, k); gLogLen += k; gLog[gLogLen] = 0;
+    IOLockUnlock(gLogLock);
 }
 
 // ---- ACPI ----
@@ -205,9 +211,7 @@ static void watchStep()
     if (IOPCIDevice *rp = pciByAcpi(kRP01)) {
         uint32_t v = (uint32_t)rp->configRead16(0x50) | ((uint32_t)rp->configRead16(0x52) << 16);
         if (v != gWatchLast) {
-            IOLockLock(gLock);
             lhLog("watch RP01 linkctl 0x%04x (LDIS %u) linkstat 0x%04x (DLLA %u)", v & 0xffff, (v >> 4) & 1, v >> 16, (v >> 29) & 1);
-            IOLockUnlock(gLock);
             gWatchLast = v;
         }
         rp->release();
@@ -356,32 +360,47 @@ static int lh_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 }
 static int lh_log_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
-    return SYSCTL_OUT(req, gLog, gLogLen + 1);
+    IOLockLock(gLogLock);
+    int err = SYSCTL_OUT(req, gLog, gLogLen + 1);
+    IOLockUnlock(gLogLock);
+    return err;
+}
+// bytes dropped from the front of the log so far: log offset 0 is byte gLogBase of everything ever logged
+static int lh_logbase_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    IOLockLock(gLogLock);
+    uint64_t v = gLogBase;
+    IOLockUnlock(gLogLock);
+    return SYSCTL_OUT(req, &v, sizeof v);
 }
 SYSCTL_PROC(_debug, OID_AUTO, legionhybrid, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, lh_sysctl, "A",
             "LegionHybrid command: probe | nv | link | rescan | cfg | eval | dsm");
 SYSCTL_PROC(_debug, OID_AUTO, legionhybrid_log, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, lh_log_sysctl, "A",
             "LegionHybrid log");
+SYSCTL_PROC(_debug, OID_AUTO, legionhybrid_logbase, CTLTYPE_QUAD | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, lh_logbase_sysctl, "Q",
+            "LegionHybrid log: bytes dropped from its front so far");
 SYSCTL_INT(_debug, OID_AUTO, legionhybrid_armed, CTLFLAG_RD | CTLFLAG_LOCKED, &gArmed, 0, "1 when state-changing commands are allowed");
 
 static void lhRegister()
 {
     sysctl_register_oid(&sysctl__debug_legionhybrid);
     sysctl_register_oid(&sysctl__debug_legionhybrid_log);
+    sysctl_register_oid(&sysctl__debug_legionhybrid_logbase);
     sysctl_register_oid(&sysctl__debug_legionhybrid_armed);
 }
 static void lhUnregister()
 {
     sysctl_unregister_oid(&sysctl__debug_legionhybrid);
     sysctl_unregister_oid(&sysctl__debug_legionhybrid_log);
+    sysctl_unregister_oid(&sysctl__debug_legionhybrid_logbase);
     sysctl_unregister_oid(&sysctl__debug_legionhybrid_armed);
 }
 
 extern "C" kern_return_t _start(kmod_info_t *, void *)
 {
     char v[8] = {};
-    gLock = IOLockAlloc();
-    if (!gLock) return KERN_FAILURE;
+    gLock = IOLockAlloc(); gLogLock = IOLockAlloc();
+    if (!gLock || !gLogLock) { if (gLock) IOLockFree(gLock); if (gLogLock) IOLockFree(gLogLock); return KERN_FAILURE; }
     gArmed = PE_parse_boot_argn("legionhybrid", v, sizeof v) && !strncmp(v, "arm", 3);
     lhRegister();
     lhLog("LegionHybrid 0.2 loaded, %s", gArmed ? "ARMED (state-changing commands allowed)" : "read-only");
@@ -409,7 +428,7 @@ extern "C" kern_return_t _stop(kmod_info_t *, void *)
         // thread_call_free does not wait for it. Give it time to finish; this narrows the race, it does not close it.
         IOSleep(10);
     }
-    IOLockFree(gLock);
+    IOLockFree(gLock); IOLockFree(gLogLock);
     return KERN_SUCCESS;
 }
 

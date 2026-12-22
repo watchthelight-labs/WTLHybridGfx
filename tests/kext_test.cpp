@@ -77,6 +77,7 @@ static IOPCIDevice *addPci(const char *acpiPath) {
 static void resetWorld() {
     gPci.clear(); gEvals.clear(); gEvalResult = 0; gRearmOnCancel = false; gSleeps = 0; gStubFailAlloc = false;
     gLogLen = 0; gLog[0] = 0; gArmed = false;;
+    gLogBase = 0;
     gWatchBusy = 0;
 }
 static void run(const char *cmd) { char b[256]; snprintf(b, sizeof b, "%s", cmd); command(b); }
@@ -184,6 +185,47 @@ static void testStop() {
     CHECK(c->freed && gSleeps >= 1, "stop left no grace period after freeing an idle watcher (%d sleeps)", gSleeps);
 }
 
+// the log: a reader that remembers how many bytes it has seen must get every byte or be told how many it lost
+static std::string readHandler(int (*h)(struct sysctl_oid *, void *, int, struct sysctl_req *)) {
+    struct sysctl_req rq; h(nullptr, nullptr, 0, &rq); return rq.out;
+}
+static uint64_t logBaseForTest() { struct sysctl_req rq; uint64_t v = 0; lh_logbase_sysctl(nullptr, nullptr, 0, &rq); memcpy(&v, rq.out.data(), sizeof v); return v; }
+static void testLogWrap() {
+    resetWorld();
+    std::string expect;	// everything ever logged
+    std::string got;	// what the reader assembled
+    uint64_t seen = 0, lost = 0, total = 0;
+    for (int round = 0; round < 40; round++) {
+        for (int k = 0; k < 7; k++) {
+            lhLog("line %d.%d %s", round, k, "0123456789012345678901234567890123456789012345678901234567890123");
+            std::string last(gLog); size_t nl = last.rfind('\n', last.size() - 2);
+            expect += last.substr(nl == std::string::npos ? 0 : nl + 1);
+        }
+        std::string text = readHandler(lh_log_sysctl);
+        if (!text.empty() && text.back() == 0) text.pop_back();
+        uint64_t base = logBaseForTest();
+        total = base + text.size();
+        if (seen < base) { lost += base - seen; seen = base; }
+        size_t off = (size_t)(seen - base);
+        if (off > text.size()) off = text.size();
+        got += text.substr(off);
+        seen = total;
+    }
+    CHECK(total == expect.size(), "byte count %llu, logged %zu", (unsigned long long)total, expect.size());
+    CHECK(got.size() + lost == expect.size(), "reader got %zu and lost %llu, logged %zu", got.size(), (unsigned long long)lost, expect.size());
+    CHECK(expect.size() > sizeof gLog, "the test never wrapped the ring");
+    CHECK(lost == 0, "reader lost %llu bytes although it read after every 7 lines", (unsigned long long)lost);
+    CHECK(got == expect, "reader text differs from what was logged");
+    CHECK(strlen(gLog) == gLogLen, "log is not NUL terminated at its length");
+    // one very large burst: the loss is reported, not hidden
+    uint64_t seen2 = total;
+    for (int k = 0; k < 150; k++) lhLog("burst %d %s", k, "01234567890123456789012345678901234567890123456789012345678901234567890123456789");
+    std::string text = readHandler(lh_log_sysctl); if (!text.empty() && text.back() == 0) text.pop_back();
+    uint64_t base = logBaseForTest();
+    CHECK(base > seen2, "the burst did not push the reader past the ring");
+    CHECK(base + text.size() > seen2, "the end of the log moved back");
+}
+
 int main(int argc, char **argv) {
     struct { const char *name; void (*fn)(); } tests[] = {
         { "pci", testPciMatch },
@@ -192,6 +234,7 @@ int main(int argc, char **argv) {
         { "dsm", testReadOnlyDsm },
         { "alloc", testAllocFailure },
         { "stop", testStop },
+        { "log", testLogWrap },
     };
     for (auto &t : tests)
         if (argc < 2 || !strcmp(argv[1], t.name)) { t.fn(); }

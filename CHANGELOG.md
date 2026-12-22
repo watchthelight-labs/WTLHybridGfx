@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `debug.legionhybrid_armed` is read from an int now. It was a one-byte flag read as four bytes, so the value depended on what sat next to it. Not run on hardware.
 - `rescan` is refused unless the boot-arg `legionhybrid=arm` is set, like `ldis`. It enumerates the root port, which publishes the GPU. Not run on hardware.
 
 ## 0.2 (2026-10-22)

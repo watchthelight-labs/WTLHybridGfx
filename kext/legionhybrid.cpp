@@ -22,7 +22,7 @@ static void lhRegister(); static void lhUnregister();
 extern "C" kern_return_t _start(kmod_info_t *ki, void *d); extern "C" kern_return_t _stop(kmod_info_t *ki, void *d);
 extern "C" { KMOD_EXPLICIT_DECL(org.watchthelight.LegionHybrid, "0.2", _start, _stop) }
 
-static char gLog[8192]; static size_t gLogLen; static IOLock *gLock; static bool gArmed;
+static char gLog[8192]; static size_t gLogLen; static IOLock *gLock; static int gArmed;	// int, because sysctl reads it as one
 
 static void lhLog(const char *fmt, ...) __printflike(1, 2);
 static void lhLog(const char *fmt, ...)
@@ -347,7 +347,7 @@ SYSCTL_PROC(_debug, OID_AUTO, legionhybrid, CTLTYPE_STRING | CTLFLAG_RW | CTLFLA
             "LegionHybrid command: probe | nv | link | rescan | cfg | eval | dsm");
 SYSCTL_PROC(_debug, OID_AUTO, legionhybrid_log, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, lh_log_sysctl, "A",
             "LegionHybrid log");
-SYSCTL_INT(_debug, OID_AUTO, legionhybrid_armed, CTLFLAG_RD | CTLFLAG_LOCKED, (int *)&gArmed, 0, "1 when state-changing commands are allowed");
+SYSCTL_INT(_debug, OID_AUTO, legionhybrid_armed, CTLFLAG_RD | CTLFLAG_LOCKED, &gArmed, 0, "1 when state-changing commands are allowed");
 
 static void lhRegister()
 {

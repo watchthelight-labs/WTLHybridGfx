@@ -120,10 +120,23 @@ static void testRescanGate() {
     CHECK(!logHas("refused"), "a read command was refused");
 }
 
+// the armed flag is read by sysctl as an int, so it has to be one
+static void testArmedType() {
+    CHECK(sizeof(gArmed) == sizeof(int), "gArmed is %zu byte(s) but the sysctl reads an int", sizeof(gArmed));
+    resetWorld(); gBootArm = true;
+    _start(nullptr, nullptr);
+    CHECK(gArmed == 1, "legionhybrid=arm did not arm");
+    CHECK(sysctl__debug_legionhybrid_armed.ptr == (void *)&gArmed, "the armed sysctl points elsewhere");
+    gBootArm = false;
+    _start(nullptr, nullptr);
+    CHECK(gArmed == 0, "armed without the boot-arg");
+}
+
 int main(int argc, char **argv) {
     struct { const char *name; void (*fn)(); } tests[] = {
         { "pci", testPciMatch },
         { "rescan", testRescanGate },
+        { "armed", testArmedType },
     };
     for (auto &t : tests)
         if (argc < 2 || !strcmp(argv[1], t.name)) { t.fn(); }

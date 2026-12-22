@@ -122,6 +122,13 @@ static IOReturn dsm(const char *path, const char *uuid, uint32_t rev, uint32_t f
 
 // ---- PCI ----
 
+// the path has to END with the suffix: the root port's path is also the start of its child's path (the GPU)
+static bool pathEndsWith(const char *path, const char *suffix)
+{
+    size_t n = strlen(path), k = strlen(suffix);
+    return k > 0 && k <= n && !strcmp(path + n - k, suffix);
+}
+
 static IOPCIDevice *pciByAcpi(const char *suffix)
 {
     IOPCIDevice *found = nullptr;
@@ -130,7 +137,7 @@ static IOPCIDevice *pciByAcpi(const char *suffix)
             while (OSObject *o = it->getNextObject()) {
                 IOPCIDevice *d = OSDynamicCast(IOPCIDevice, o);
                 OSString *ap = d ? OSDynamicCast(OSString, d->getProperty("acpi-path")) : nullptr;
-                if (ap && strnstr((char *)ap->getCStringNoCopy(), suffix, ap->getLength() + 1)) { found = d; found->retain(); break; }
+                if (ap && pathEndsWith(ap->getCStringNoCopy(), suffix)) { found = d; found->retain(); break; }
             }
             it->release();
         }
@@ -291,7 +298,7 @@ static void command(char *cmd)
     }
     if (!strcmp(tok[0], "cfg") && nt >= 3) {	// cfg <acpi-path suffix> <offset> [1|2|4]
         IOPCIDevice *d = pciByAcpi(tok[1]);
-        if (!d) { lhLog("cfg: no IOPCIDevice with acpi-path containing %s", tok[1]); return; }
+        if (!d) { lhLog("cfg: no IOPCIDevice with acpi-path ending in %s", tok[1]); return; }
         uint32_t off = (uint32_t)strtoul(tok[2], nullptr, 0), w = nt > 3 ? (uint32_t)strtoul(tok[3], nullptr, 0) : 4;
         uint32_t v = w == 1 ? d->configRead8(off) : w == 2 ? d->configRead16(off) : d->configRead32(off);
         lhLog("cfg %s +0x%x/%u = 0x%x", tok[1], off, w, v);

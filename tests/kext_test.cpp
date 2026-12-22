@@ -1,0 +1,112 @@
+// <wtl> project: legion-hackintosh | file: tests/kext_test.cpp | author: watchthelight </wtl>
+// Host tests for kext/legionhybrid.cpp. The kext source is included as it is; lhstub.h replaces the kernel.
+#include "lhstub.h"
+#include "../kext/legionhybrid.cpp"
+
+// ---- the fake machine ----
+bool gStubFailAlloc;
+static std::vector<IOPCIDevice *> gPci;
+static std::map<std::string, IOACPIPlatformDevice *> gAcpi;
+static std::vector<std::string> gEvals;
+static uint64_t gEvalResult;
+static std::string gLastAcpiPath;
+static bool gRearmOnCancel;
+static int gSleeps;
+static bool gBootArm;
+
+IORegistryEntry *IORegistryEntry::fromPath(const char *p) {
+    const char *pre = "IOACPIPlane:";
+    if (strncmp(p, pre, strlen(pre))) return nullptr;
+    std::string path = p + strlen(pre);
+    auto &d = gAcpi[path];
+    if (!d) { d = new IOACPIPlatformDevice; d->path = path; }
+    return d;
+}
+IOReturn IOACPIPlatformDevice::evaluateObject(const char *name, OSObject **res, OSObject **, IOItemCount) {
+    gEvals.push_back(path + " " + name);
+    if (res) *res = OSNumber::withNumber(gEvalResult, 64);
+    return 0;
+}
+OSIterator *IOService::getMatchingServices(OSDictionary *) {
+    OSIterator *it = new OSIterator;
+    for (IOPCIDevice *d : gPci) it->list.push_back(d);
+    return it;
+}
+IOLock *IOLockAlloc() { return (IOLock *)calloc(1, sizeof(IOLock)); }
+void IOLockLock(IOLock *) {}
+void IOLockUnlock(IOLock *) {}
+void IOLockFree(IOLock *l) { free(l); }
+void IOSleep(unsigned) {
+    gSleeps++;
+}
+bool PE_parse_boot_argn(const char *, void *buf, int) { if (!gBootArm) return false; strcpy((char *)buf, "arm"); return true; }
+thread_call_t thread_call_allocate(thread_call_func_t f, thread_call_param_t) { auto *c = new stub_thread_call; c->fn = f; return c; }
+bool thread_call_enter(thread_call_t c) { bool was = c->pending; c->pending = true; return was; }
+bool thread_call_enter_delayed(thread_call_t c, uint64_t) { bool was = c->pending; c->pending = true; return was; }
+static bool stubCancel(thread_call_t c) {
+    bool was = c->pending; c->pending = false;
+    if (gRearmOnCancel) { c->pending = true; gRearmOnCancel = false; }	// a callback that was running re-arms at once
+    return was;
+}
+bool thread_call_cancel(thread_call_t c) { return stubCancel(c); }
+bool thread_call_cancel_wait(thread_call_t c) { return stubCancel(c); }
+bool thread_call_free(thread_call_t c) { if (c->pending) return false; c->freed = true; return true; }	// like xnu: refuses a queued call
+void clock_interval_to_deadline(uint32_t, uint32_t, uint64_t *dl) { *dl = 0; }
+uint64_t mach_absolute_time() { static uint64_t t = 1000000000ull; return t += 1000000; }
+void absolutetime_to_nanoseconds(uint64_t a, uint64_t *n) { *n = a; }
+char *strnstr(const char *s, const char *f, size_t n) {
+    size_t fl = strlen(f);
+    for (size_t i = 0; i + fl <= n && s[i]; i++) if (!strncmp(s + i, f, fl)) return (char *)s + i;
+    return nullptr;
+}
+int sysctl_handle_string(struct sysctl_oid *, void *buf, size_t len, struct sysctl_req *req) {
+    if (req->newstr) { strncpy((char *)buf, req->newstr, len - 1); req->newptr = (void *)req->newstr; }
+    return 0;
+}
+void sysctl_register_oid(struct sysctl_oid *o) { o->registered = 1; }
+void sysctl_unregister_oid(struct sysctl_oid *o) { o->registered = 0; }
+
+// ---- harness ----
+static int gFails, gChecks;
+#define CHECK(c, ...) do { gChecks++; if (!(c)) { gFails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+static IOPCIDevice *addPci(const char *acpiPath) {
+    IOPCIDevice *d = new IOPCIDevice; OSString *s = new OSString; s->s = acpiPath; d->props["acpi-path"] = s;
+    gPci.push_back(d); return d;
+}
+static void resetWorld() {
+    gPci.clear(); gEvals.clear(); gEvalResult = 0; gRearmOnCancel = false; gSleeps = 0; gStubFailAlloc = false;
+    gLogLen = 0; gLog[0] = 0; gArmed = false;;
+}
+static void run(const char *cmd) { char b[256]; snprintf(b, sizeof b, "%s", cmd); command(b); }
+static bool logHas(const char *s) { return strstr(gLog, s) != nullptr; }
+
+// the end-of-path match: the root port must not be mistaken for the GPU below it
+static void testPciMatch() {
+    resetWorld();
+    IOPCIDevice *gpu = addPci("IOACPIPlane:/_SB/PC00@0/RP01@60000/PXSX@0");	// child listed first on purpose
+    IOPCIDevice *rp = addPci("IOACPIPlane:/_SB/PC00@0/RP01@60000");
+    IOPCIDevice *other = addPci("IOACPIPlane:/_SB/PC00@0/RP02@10000");
+    IOPCIDevice *f = pciByAcpi(kRP01);
+    CHECK(f == rp, "root port path matched %s", f == gpu ? "the GPU below it" : f ? "another device" : "nothing");
+    f = pciByAcpi("/PC00@0/RP01@60000/PXSX@0");
+    CHECK(f == gpu, "the full GPU path finds the GPU");
+    f = pciByAcpi("/PC00@0/RP02@10000");
+    CHECK(f == other, "an unrelated port is found");
+    f = pciByAcpi("/PC00@0/RP03@20000");
+    CHECK(f == nullptr, "a path nobody has finds nothing");
+    gPci.clear(); gPci.push_back(rp);
+    CHECK(pciByAcpi(kRP01) == rp, "the root port alone is found");
+    gPci.clear(); gPci.push_back(gpu);
+    CHECK(pciByAcpi(kRP01) == nullptr, "the GPU alone must not answer for the root port");
+}
+
+int main(int argc, char **argv) {
+    struct { const char *name; void (*fn)(); } tests[] = {
+        { "pci", testPciMatch },
+    };
+    for (auto &t : tests)
+        if (argc < 2 || !strcmp(argv[1], t.name)) { t.fn(); }
+    printf("%d checks, %d failed\n", gChecks, gFails);
+    return gFails ? 1 : 0;
+}

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `eval` and `dsm` stop with a log line when an argument object cannot be allocated, instead of dereferencing a null pointer.
 - A JT function 3 call counts as a read only when its whole argument is 0. Before, any value with bits 0 to 2 clear passed, but the firmware also acts on bits 14 to 18. Not run on hardware.
 - `debug.legionhybrid_armed` is read from an int now. It was a one-byte flag read as four bytes, so the value depended on what sat next to it. Not run on hardware.
 - `rescan` is refused unless the boot-arg `legionhybrid=arm` is set, like `ldis`. It enumerates the root port, which publishes the GPU. Not run on hardware.

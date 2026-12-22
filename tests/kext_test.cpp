@@ -144,12 +144,25 @@ static void testReadOnlyDsm() {
     CHECK(!readOnlyDsm(kNVOP, 1, 0), "NVOP func 1 treated as a read");
 }
 
+// a failed allocation must be refused, not dereferenced
+static void testAllocFailure() {
+    resetWorld();
+    gStubFailAlloc = true;
+    run("eval /_SB/PC00/LPCB@1f0000/EC0 REJF 2");
+    run("dsm /_SB/PC00/RP01@60000/PXSX@0 CBECA351-067B-4924-9CBD-B46B00B86F34 0x103 0 0");
+    gStubFailAlloc = false;
+    CHECK(gEvals.empty(), "an ACPI call went out with a missing argument");
+    run("eval /_SB/PC00/LPCB@1f0000/EC0 REJF 2");
+    CHECK(gEvals.size() == 1, "the good call did not run");
+}
+
 int main(int argc, char **argv) {
     struct { const char *name; void (*fn)(); } tests[] = {
         { "pci", testPciMatch },
         { "rescan", testRescanGate },
         { "armed", testArmedType },
         { "dsm", testReadOnlyDsm },
+        { "alloc", testAllocFailure },
     };
     for (auto &t : tests)
         if (argc < 2 || !strcmp(argv[1], t.name)) { t.fn(); }

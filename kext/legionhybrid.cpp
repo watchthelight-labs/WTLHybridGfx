@@ -104,7 +104,10 @@ static IOReturn dsm(const char *path, const char *uuid, uint32_t rev, uint32_t f
     char name[48]; snprintf(name, sizeof name, "_DSM %.8s f%u a0x%x", uuid, func, arg);
     IOACPIPlatformDevice *dev = acpiDev(path);
     IOReturn r = kIOReturnNotFound;
-    if (dev) {
+    if (!args[0] || !args[1] || !args[2] || !args[3]) {
+        lhLog("%s: out of memory for the _DSM arguments", path); r = kIOReturnNoMemory;
+        if (dev) dev->release();
+    } else if (dev) {
         OSObject *res = nullptr;
         r = dev->evaluateObject("_DSM", &res, args, 4);
         char rv[160]; fmtResult(res, rv, sizeof rv);
@@ -313,8 +316,11 @@ static void command(char *cmd)
     if (!strcmp(tok[0], "eval") && nt >= 3) {	// eval <path> <name> [ints]
         OSObject *args[8] = {}; IOItemCount na = 0;
         for (int i = 3; i < nt && na < 8; i++) args[na++] = OSNumber::withNumber(strtouq(tok[i], nullptr, 0), 64);
-        uint64_t a0 = na ? OSDynamicCast(OSNumber, args[0])->unsigned64BitValue() : 0;
-        if (!gArmed && !readOnly(tok[2], na, a0)) lhLog("refused: %s can change state; boot with legionhybrid=arm", tok[2]);
+        bool have = true;
+        for (IOItemCount i = 0; i < na; i++) if (!args[i]) have = false;
+        uint64_t a0 = na && have ? OSDynamicCast(OSNumber, args[0])->unsigned64BitValue() : 0;
+        if (!have) lhLog("eval: out of memory for the arguments");
+        else if (!gArmed && !readOnly(tok[2], na, a0)) lhLog("refused: %s can change state; boot with legionhybrid=arm", tok[2]);
         else evalLog(tok[1], tok[2], args, na);
         for (IOItemCount i = 0; i < na; i++) OSSafeReleaseNULL(args[i]);
         return;

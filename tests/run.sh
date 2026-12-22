@@ -17,4 +17,5 @@ clang++ -std=c++17 -O1 -g -Wall -Wno-unused-parameter -Wno-unused-function -Wno-
   -D_start=lh_start -D_stop=lh_stop -fsanitize=undefined -fno-sanitize-recover=undefined \
   -I "$OUT/stubs" -I . kext_test.cpp -o "$OUT/kext_test"
 "$OUT/kext_test"
+bash script_test.sh
 echo "all host tests passed"

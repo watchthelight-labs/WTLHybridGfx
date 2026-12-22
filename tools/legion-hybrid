@@ -5,27 +5,62 @@
 #   legion-hybrid mux                which GPU drives the panel (MXDS(0): 1 iGPU, 2 dGPU)
 #   legion-hybrid on --yes           Hybrid mode: bring the RTX 5070 up the way NVIDIA's driver does (needs legionhybrid=arm)
 #   legion-hybrid mux-set igpu|dgpu --yes   flip the panel mux (needs legionhybrid=arm; the target GPU must drive the panel)
-# Run as root. Every step is logged to /Users/Shared/legion-diag/legion-hybrid.log.
+# Run as root. Every step is logged to /Users/Shared/legion-diag/legion-hybrid.log (LEGION_HYBRID_LOG changes the file).
 set -u
 PXSX=/_SB/PC00/RP01@60000/PXSX@0
 EDP1=$PXSX/EDP1@8000a450
 EC0=/_SB/PC00/LPCB@1f0000/EC0
 JT=CBECA351-067B-4924-9CBD-B46B00B86F34
-LOG=/Users/Shared/legion-diag/legion-hybrid.log
+LOG=${LEGION_HYBRID_LOG:-/Users/Shared/legion-diag/legion-hybrid.log}
 mkdir -p "$(dirname "$LOG")"
 
 sysctl -n debug.legionhybrid_armed >/dev/null 2>&1 || { echo "LegionHybrid kext not loaded"; exit 2; }
-seen=$(sysctl -n debug.legionhybrid_log | wc -c)
+export LC_ALL=C	# byte counts below
+# lh() runs inside pipes and $(...), so what it remembers between calls lives in files, not in variables
+SEEN=$(mktemp); OUT=$(mktemp); trap 'rm -f "$SEEN" "$OUT"' EXIT
 
-# run one kext command, print and log the lines it added
+# the kernel log and its base (bytes the 8 KiB ring has dropped so far) as one consistent pair
+# A read can fail when the log grows between sysctl's size query and its copy; then it is repeated. SNAP_OK is 0 if
+# no pair could be read.
+SNAP_BASE=0; SNAP_TEXT=; SNAP_OK=0
+snap() {
+    local b1 b2 t i
+    SNAP_OK=0
+    for i in 1 2 3 4 5; do
+        b1=$(sysctl -n debug.legionhybrid_logbase) || continue
+        t=$(sysctl -n debug.legionhybrid_log && printf x) || continue
+        b2=$(sysctl -n debug.legionhybrid_logbase) || continue
+        [ "$b1" = "$b2" ] || continue
+        t=${t%x}
+        case "$t" in *$'\n\n') t=${t%$'\n'};; esac	# sysctl -n ends its output with a newline of its own
+        SNAP_BASE=$b1; SNAP_TEXT=$t; SNAP_OK=1
+        return 0
+    done
+    return 1
+}
+snap; echo $((SNAP_BASE + ${#SNAP_TEXT})) >"$SEEN"
+
+# run one kext command; log and print the lines it added, and keep them for last()
 lh() {
     sysctl debug.legionhybrid="$*" >/dev/null || return 1
-    local now; now=$(sysctl -n debug.legionhybrid_log)
-    printf '%s' "$now" | tail -c +$((seen + 1)) | tee -a "$LOG"
-    seen=$(printf '%s' "$now" | wc -c)
+    local seen from new; seen=$(cat "$SEEN")
+    if ! snap; then
+        echo "(the kernel log could not be read after this command)" | tee -a "$LOG" >&2
+        : >"$OUT"
+        return 0
+    fi
+    from=$((seen - SNAP_BASE))
+    if [ $from -lt 0 ]; then
+        echo "(the kernel log dropped $((-from)) bytes before they were read)" | tee -a "$LOG" >&2
+        from=0
+    fi
+    new=${SNAP_TEXT:$from}
+    printf '%s' "$new" >>"$LOG"; printf '%s' "$new" >"$OUT"
+    [ $((SNAP_BASE + ${#SNAP_TEXT})) -gt "$seen" ] && echo $((SNAP_BASE + ${#SNAP_TEXT})) >"$SEEN"
+    printf '%s' "$new"
 }
-# the last result value the kext logged ("... -> 0x0 0x2" or "... buf[4] 01 00 00 00")
-last() { sysctl -n debug.legionhybrid_log | tail -1 | sed -E 's/.* -> 0x[0-9a-f]+ //'; }
+# the last result value the last command logged ("... -> 0x0 0x2" or "... buf[4] 01 00 00 00"); watcher lines are skipped
+last() { grep ' -> 0x' "$OUT" | tail -1 | sed -E 's/.* -> 0x[0-9a-f]+ //'; }
 armed() { [ "$(sysctl -n debug.legionhybrid_armed)" = 1 ] || { echo "refused: boot with legionhybrid=arm first"; exit 3; }; }
 yes_given() { for a in "$@"; do [ "$a" = --yes ] && return 0; done; echo "refused: add --yes (this changes hardware state)"; exit 3; }
 

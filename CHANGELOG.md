@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `legion-hybrid` follows the kernel log by an absolute byte offset (new `debug.legionhybrid_logbase`), keeps it in a file so calls inside pipes and `$(...)` no longer lose it, and `last()` reads the result of its own command. Before, `legion-hybrid.log` could miss lines after the ring wrapped or repeat lines, and a watcher line or the blank last line of `sysctl -n` could be taken for a result. `LEGION_HYBRID_LOG` sets the log file. Not run on hardware.
 - New sysctl `debug.legionhybrid_logbase`: bytes dropped from the front of the 8 KiB log ring so far. The log is read under its own lock, and the link watcher no longer waits for a running command to log. Not run on hardware.
 - `_stop` no longer calls `thread_call_cancel_wait`, which only the private kernel interface exports and a third-party kext cannot link. It sets a stop flag, cancels, waits for a running callback and frees the call, retrying while the call is queued. Not run on hardware.
 - `eval` and `dsm` stop with a log line when an argument object cannot be allocated, instead of dereferencing a null pointer.

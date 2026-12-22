@@ -9,7 +9,7 @@ Hybrid graphics for macOS on the Lenovo Legion 5 15IAX10 (Core Ultra 9 275HX wit
 
 ## What is in here
 
-- `kext/`: LegionHybrid.kext. It loads at boot and does nothing on its own. Commands go in through `sysctl debug.legionhybrid` and results come back in `debug.legionhybrid_log`:
+- `kext/`: LegionHybrid.kext. It loads at boot and does nothing on its own. Commands go in through `sysctl debug.legionhybrid` and results come back in `debug.legionhybrid_log` (an 8 KiB ring; `debug.legionhybrid_logbase` counts the bytes it has dropped):
   - `probe`: read-only. It reads the panel mux state, the support lists and capabilities of NVIDIA's `_DSM` interfaces (Optimus, JT/GC6, GPS, NBCI, PCIe), Lenovo's EC flags and the root port's link state.
   - `eval`, `dsm`, `cfg`, `link`, `nv`: single ACPI or PCI reads.
   - `rescan`, `ldis`, and any `eval`/`dsm` that changes state, only with the boot-arg `legionhybrid=arm`.
@@ -29,6 +29,10 @@ Two related changes live in the NvGfx fork:
 ```
 
 It needs the Command Line Tools with the macOS 15.5 SDK (as for the other Legion kexts). Inject the kext with OpenCore (Kernel > Add) and copy `tools/legion-hybrid` to `/usr/local/bin`.
+
+## Tests
+
+`tests/run.sh` runs on a Linux or macOS host with clang++, bash and python3, no Mac kernel needed. It builds the kext source against stand-in headers and runs its logic, runs `legion-hybrid` against a fake `sysctl`, runs `build.sh` with fake tools, and checks the safety text. It does not touch hardware.
 
 ## Safety
 

@@ -170,7 +170,8 @@ static bool nvidiaPresent()
     return nv;
 }
 
-static const char *const kRP01 = "/PC00@0/RP01@60000";
+// the end of the acpi-path property of the root port: the GPU below it reads IOACPIPlane:/_SB/PC00/RP01@60000/PXSX@0
+static const char *const kRP01 = "/PC00/RP01@60000";
 
 // root port link: Link Control 0x50 (bit 4 Link Disable), Link Status 0x52 (bit 13 data link active), slot status
 static void rp01Link()

@@ -83,19 +83,20 @@ static void resetWorld() {
 static void run(const char *cmd) { char b[256]; snprintf(b, sizeof b, "%s", cmd); command(b); }
 static bool logHas(const char *s) { return strstr(gLog, s) != nullptr; }
 
-// the end-of-path match: the root port must not be mistaken for the GPU below it
+// the end-of-path match: the root port must not be mistaken for the GPU below it. The paths are the ones the real
+// machine shows in the acpi-path property (ioreg of the GPU: IOACPIPlane:/_SB/PC00/RP01@60000/PXSX@0, no @0 on PC00).
 static void testPciMatch() {
     resetWorld();
-    IOPCIDevice *gpu = addPci("IOACPIPlane:/_SB/PC00@0/RP01@60000/PXSX@0");	// child listed first on purpose
-    IOPCIDevice *rp = addPci("IOACPIPlane:/_SB/PC00@0/RP01@60000");
-    IOPCIDevice *other = addPci("IOACPIPlane:/_SB/PC00@0/RP02@10000");
+    IOPCIDevice *gpu = addPci("IOACPIPlane:/_SB/PC00/RP01@60000/PXSX@0");	// child listed first on purpose
+    IOPCIDevice *rp = addPci("IOACPIPlane:/_SB/PC00/RP01@60000");
+    IOPCIDevice *other = addPci("IOACPIPlane:/_SB/PC00/RP02@10000");
     IOPCIDevice *f = pciByAcpi(kRP01);
     CHECK(f == rp, "root port path matched %s", f == gpu ? "the GPU below it" : f ? "another device" : "nothing");
-    f = pciByAcpi("/PC00@0/RP01@60000/PXSX@0");
+    f = pciByAcpi("/PC00/RP01@60000/PXSX@0");
     CHECK(f == gpu, "the full GPU path finds the GPU");
-    f = pciByAcpi("/PC00@0/RP02@10000");
+    f = pciByAcpi("/PC00/RP02@10000");
     CHECK(f == other, "an unrelated port is found");
-    f = pciByAcpi("/PC00@0/RP03@20000");
+    f = pciByAcpi("/PC00/RP03@20000");
     CHECK(f == nullptr, "a path nobody has finds nothing");
     gPci.clear(); gPci.push_back(rp);
     CHECK(pciByAcpi(kRP01) == rp, "the root port alone is found");
@@ -106,7 +107,7 @@ static void testPciMatch() {
 // rescan changes state, so it needs the arm boot-arg like ldis does
 static void testRescanGate() {
     resetWorld();
-    IOPCIDevice *rp = addPci("IOACPIPlane:/_SB/PC00@0/RP01@60000");
+    IOPCIDevice *rp = addPci("IOACPIPlane:/_SB/PC00/RP01@60000");
     run("rescan");
     CHECK(rp->probes == 0, "rescan ran while not armed (%d probes)", rp->probes);
     CHECK(logHas("refused"), "no refusal in the log");

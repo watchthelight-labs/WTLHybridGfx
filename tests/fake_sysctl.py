@@ -56,8 +56,12 @@ def command(s, cmd):
     elif w == "ldis":
         log(s, "RP01 link disable %s: linkctl 0x0040 -> 0x0040" % ("cleared" if t[1] == "0" else "set"))
     elif w == "cfg":
-        v = "0x2000" if s["linkup"] else "0x1000"
-        log(s, "cfg %s +%s/%s = %s" % (t[1], t[2], t[3] if len(t) > 3 else 4, v))
+        # like pciByAcpi: the argument has to be the end of the acpi-path the machine reports for the root port
+        if not "/_SB/PC00/RP01@60000".endswith(t[1]):
+            log(s, "cfg: no IOPCIDevice with acpi-path ending in %s" % t[1])
+        else:
+            v = "0x2000" if s["linkup"] else "0x1000"
+            log(s, "cfg %s +%s/%s = %s" % (t[1], t[2], t[3] if len(t) > 3 else 4, v))
     elif w == "rescan":
         log(s, "RP01 rescan -> 0x0 (link status 0x%x)" % (0x2000 if s["linkup"] else 0x1000))
         s["nv"] = s["linkup"]

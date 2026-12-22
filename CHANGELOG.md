@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- The root port path was `/PC00@0/RP01@60000`, which cannot be the end of the `acpi-path` the machine reports (`IOACPIPlane:/_SB/PC00/RP01@60000/PXSX@0` for the GPU; an ACPI lookup of the `PC00@0` form said "no such ACPI device"). So `link`, `ldis`, `rescan` and the link watcher found no root port, and the `on` script never saw the link come up. The path is `/PC00/RP01@60000` now, in the kext and in `legion-hybrid`, and the host tests use the strings the machine shows, with a fake `cfg` that refuses a path that is not the end of the root port's. Not run on hardware.
 - `tests/run.sh`: host tests for the kext logic, the script, `build.sh` and the safety text.
 - `build.sh` exits 0 after a good build when the optional link check helper is not installed, and says that it skipped the check. A failing link check still fails the build.
 - `legion-hybrid on` needs a second flag, `--i-accept-power-cut`, on top of `--yes` and `legionhybrid=arm`. The same kind of power-on, done by hand and through SSDT code in earlier tests, ended in a hard power cut each time. The script has not been run on hardware and is similar to the last of those tests, not a repeat: it calls `PXP._ON`, waits 2 s instead of 1 s and does not set Link Disable before the power-off. The README, HOW-IT-WORKS and RESEARCH no longer promise a working power-off fallback or a different order from the failed tests. `PXP._ON` waits for the GPU's vendor id with no limit, so the 2 s wait and the fallback may not be reached. Not run on hardware.

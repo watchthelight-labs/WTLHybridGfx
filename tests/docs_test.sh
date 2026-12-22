@@ -23,4 +23,8 @@ yes "README names the second flag" '--i-accept-power-cut' README.md
 yes "HOW-IT-WORKS names the second flag" '--i-accept-power-cut' docs/HOW-IT-WORKS.md
 yes "README says PXP._ON has no time limit" 'no time limit' README.md
 yes "the script requires the flag" 'power_cut_given "\$@"' tools/legion-hybrid
+yes "README says to load only one of LegionHybrid and LYLegionHybrid" 'never load both' README.md
+yes "README says mux-set writes only MXDS" 'writes only .MXDS' README.md
+yes "HOW-IT-WORKS says mux-set writes only MXDS" 'writes only .MXDS' docs/HOW-IT-WORKS.md
+yes "the script's own help says mux-set writes only MXDS" 'writes only MXDS' tools/legion-hybrid
 exit $bad

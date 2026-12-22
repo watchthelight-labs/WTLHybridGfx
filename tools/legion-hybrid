@@ -5,7 +5,8 @@
 #   legion-hybrid mux                which GPU drives the panel (MXDS(0): 1 iGPU, 2 dGPU)
 #   legion-hybrid on --yes --i-accept-power-cut   Hybrid mode: power the RTX 5070 through the firmware (needs legionhybrid=arm).
 #                                    Not run on hardware; earlier hand-made tries ended in a hard power cut and the PXP._OFF fallback is not proven. Read the README.
-#   legion-hybrid mux-set igpu|dgpu --yes   flip the panel mux (needs legionhybrid=arm; the target GPU must drive the panel)
+#   legion-hybrid mux-set igpu|dgpu --yes   flip the panel mux (needs legionhybrid=arm; the target GPU must drive the panel).
+#                                    It writes only MXDS: no panel reset, no link retrain. A dark panel afterwards is possible.
 # Run as root. Every step is logged to /Users/Shared/legion-diag/legion-hybrid.log (LEGION_HYBRID_LOG changes the file).
 set -u
 PXSX=/_SB/PC00/RP01@60000/PXSX@0

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Docs: the README says that `mux-set` writes only `MXDS`, and says what a related project does around that write. It also says that LYLegionHybrid, a larger kext derived from this one, uses the same class name, match category and sysctl names, so the two must never be loaded together. `tests/docs_test.sh` checks both. No change to the kext.
 - The root port path was `/PC00@0/RP01@60000`, which cannot be the end of the `acpi-path` the machine reports (`IOACPIPlane:/_SB/PC00/RP01@60000/PXSX@0` for the GPU; an ACPI lookup of the `PC00@0` form said "no such ACPI device"). So `link`, `ldis`, `rescan` and the link watcher found no root port, and the `on` script never saw the link come up. The path is `/PC00/RP01@60000` now, in the kext and in `legion-hybrid`, and the host tests use the strings the machine shows, with a fake `cfg` that refuses a path that is not the end of the root port's. Not run on hardware.
 - `tests/run.sh`: host tests for the kext logic, the script, `build.sh` and the safety text.
 - `build.sh` exits 0 after a good build when the optional link check helper is not installed, and says that it skipped the check. A failing link check still fails the build.

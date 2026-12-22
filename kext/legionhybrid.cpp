@@ -273,7 +273,8 @@ static bool readOnly(const char *name, IOItemCount na, uint64_t a0)
 static bool readOnlyDsm(const char *uuid, uint32_t func, uint32_t arg)
 {
     if (func == 0) return true;	// the support list of any _DSM
-    if (!strcasecmp(uuid, kJT) && (func == 1 || (func == 3 && (arg & 7) == 0))) return true;
+    // JT func 3 reads only with Arg3 == 0: the firmware stores all of Arg3 and acts on bits 14 to 18 (DFGC, GPCX) too
+    if (!strcasecmp(uuid, kJT) && (func == 1 || (func == 3 && arg == 0))) return true;
     return false;
 }
 

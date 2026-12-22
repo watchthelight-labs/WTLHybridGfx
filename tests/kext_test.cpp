@@ -132,11 +132,24 @@ static void testArmedType() {
     CHECK(gArmed == 0, "armed without the boot-arg");
 }
 
+// JT function 3 only reads when its whole argument is zero; the firmware acts on bits 14 to 18 too
+static void testReadOnlyDsm() {
+    CHECK(readOnlyDsm(kNVOP, 0, 0), "support list of any _DSM is a read");
+    CHECK(readOnlyDsm(kJT, 1, 0), "JT caps is a read");
+    CHECK(readOnlyDsm(kJT, 3, 0), "JT power control with argument 0 is a read");
+    CHECK(!readOnlyDsm(kJT, 3, 1), "JT func 3 arg 1 treated as a read");
+    CHECK(!readOnlyDsm(kJT, 3, 0x4000), "JT func 3 with bit 14 (DFGC) treated as a read");
+    CHECK(!readOnlyDsm(kJT, 3, 0x10000), "JT func 3 with bit 16 (GPCX) treated as a read");
+    CHECK(!readOnlyDsm(kJT, 3, 0xffff0000u), "JT func 3 with high bits treated as a read");
+    CHECK(!readOnlyDsm(kNVOP, 1, 0), "NVOP func 1 treated as a read");
+}
+
 int main(int argc, char **argv) {
     struct { const char *name; void (*fn)(); } tests[] = {
         { "pci", testPciMatch },
         { "rescan", testRescanGate },
         { "armed", testArmedType },
+        { "dsm", testReadOnlyDsm },
     };
     for (auto &t : tests)
         if (argc < 2 || !strcmp(argv[1], t.name)) { t.fn(); }

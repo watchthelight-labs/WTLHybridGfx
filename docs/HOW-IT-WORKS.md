@@ -15,18 +15,22 @@ Windows does not carry special knowledge of this laptop. NVIDIA's driver calls a
 
 `MXDS` is short. Argument 0 reads the GPIO and returns 1 or 2. Argument 1 sets it, and bit 4 of the argument picks the side. In Discrete mode it reads 2, so 2 means the panel is on the RTX 5070, and `MXDS(0x11)` would move it there, `MXDS(0x01)` to the iGPU.
 
+`legion-hybrid mux-set` writes only `MXDS`. The firmware has a second method next to it, `EDP1.LRST`, which holds the panel in reset through an EC field (`PRWO`; argument 1 clears it, argument 2 sets it, argument 0 reads `PRRO`). That reading comes from a hand decode of SSDT-21, with no disassembler run, and `LRST(0)` was never read on this laptop. KSLengYu's [Legion-Pro-5-macOS-Dynamic-MUX](https://github.com/KSLengYu/Legion-Pro-5-macOS-Dynamic-MUX), which reports switching the panel both ways on a Legion Pro 5 16IAX10, does this: park the source GPU's flips, `LRST(1)`, write `MXDS`, `LRST(2)`, wait, then bring the target GPU's display up and send it a hotplug. Its delays are tuned for its OLED panel. We have not repeated any of it, and it needs display-driver parts that do not exist here yet. So a bare `MXDS` write may leave the panel dark, and `mux-set` is only the GPIO step.
+
 ## Why the earlier attempts cut power
 
-In Hybrid mode Lenovo's embedded controller detaches the dGPU, and its `_ON` refuses to power it while the detach flag (HPFF) is set. The Legion project's first attempts (N-202 to N-207) cleared the flag the way Lenovo's hot-plug code does and called `_ON`. The GPU got power, but its PCIe link never came up. The root port's Link Disable bit was set, and `_ON`'s retrain (`L23D`) cannot get past that. Clearing the bit afterwards was too late. A GPU that has power but no link makes this laptop cut its own power after about 12 seconds.
+In Hybrid mode the dGPU is powered off, but the EC does not hold it detached: N-206 read IGPS 0 and HPFF 0 there. `_ON` takes its normal branch whenever HPFF is not set (or DSMF is 2). The Legion project's attempts (N-203 to N-207) called `_ON` or its steps by hand. The GPU got power, but its PCIe link never came up: the root port's Link Disable bit stayed set and the link never trained. N-207 cleared Link Disable first, waited, and still got no link. A GPU that has power but no link makes this laptop cut its own power after about 12 seconds. In N-207 the firmware's power-off after the failed power-on did not remove power either (PSTA still read 1). `POFF` only drops power when the root port's `GPPR()` check returns 1.
 
-The order in LegionHybrid is different:
-1. The EC re-attach request (`WEJF(4,0)`), then check that HPFF reads 0.
+`legion-hybrid on` is similar to N-207, through the kext instead of an SSDT, and has not been run on hardware. It differs from N-207 in three ways: it calls `PXP._ON` where N-207's own method ran the power-on steps itself, it waits up to 2 s where N-207 waited 1 s, and it does not set Link Disable again before the power-off. It has not been shown to work:
+1. The EC re-attach request (`WEJF(4,0)`), then check that HPFF reads 0. In Hybrid HPFF already reads 0, and what the write does in that state is not known. The check that follows is what matters.
 2. Clear Link Disable on the root port.
-3. `PXP._ON`, so the firmware's own retrain can work.
-4. Wait up to 2 s for the data link. Without it, `PXP._OFF` powers the GPU down again at once.
+3. `PXP._ON`. It has no time limit: it loops until the GPU's vendor id reads 0x10DE. If the link never trains, the call does not return, and steps 4 and the power-off below are not reached.
+4. Wait up to 2 s for the data link. If it is not up, call `PXP._OFF`. That is a best effort, not a proven rollback.
 5. Rescan the root port, so IOPCIFamily finds the RTX 5070 and NvGfx can attach.
 
-The kext also records when Link Disable gets set after boot, because nobody knows yet whether IOPCIFamily or Lenovo's detach code sets it.
+For that reason `on` needs `--yes` and `--i-accept-power-cut`, on top of the boot-arg.
+
+The kext also records when Link Disable gets set after boot. Reading IOPCIFamily (`IOPCIBridge.cpp`) points to it: the bridge save sets Link Disable when the bridge has the sleep link-disable flag. That has not been seen live yet.
 
 ## What macOS does with two GPUs
 

@@ -16,4 +16,9 @@ xcrun clang++ -arch x86_64 -mmacosx-version-min=11.0 -fapple-kext -nostdlib -Xli
 cp "$R/kext/Info.plist" "$B/Info.plist"
 codesign -s - -f "$R/out/LegionHybrid.kext" >/dev/null 2>&1 || true
 echo "LegionHybrid $(stat -f %z "$B/MacOS/LegionHybrid") B"
-[ -f ~/src/kcabi/linkcheck.py ] && python3 ~/src/kcabi/linkcheck.py "$R/out/LegionHybrid.kext" | tail -4
+# the link check is optional: it lives in the WTLKcAbi repo, so a missing helper must not fail a good build
+if [ -f ~/src/kcabi/linkcheck.py ]; then
+    python3 ~/src/kcabi/linkcheck.py "$R/out/LegionHybrid.kext" | tail -4
+else
+    echo "link check skipped: ~/src/kcabi/linkcheck.py not found (see the WTLKcAbi repo)"
+fi

@@ -22,7 +22,11 @@ static void lhRegister(); static void lhUnregister();
 extern "C" kern_return_t _start(kmod_info_t *ki, void *d); extern "C" kern_return_t _stop(kmod_info_t *ki, void *d);
 extern "C" { KMOD_EXPLICIT_DECL(org.watchthelight.LegionHybrid, "0.2", _start, _stop) }
 
-static char gLog[8192]; static size_t gLogLen; static IOLock *gLock; static bool gArmed;
+// gLog is a ring: when it is full the oldest bytes go. gLogBase counts every byte dropped so far, so a reader that
+// remembers an absolute offset (bytes written since load) can tell what it missed. gLogLock guards both; gLock only
+// serialises commands and can be held for a long time by an ACPI call, so the log must not wait for it.
+static char gLog[8192]; static size_t gLogLen; static uint64_t gLogBase; static IOLock *gLogLock;
+static IOLock *gLock; static int gArmed;	// int, because sysctl reads it as one
 
 static void lhLog(const char *fmt, ...) __printflike(1, 2);
 static void lhLog(const char *fmt, ...)
@@ -32,11 +36,13 @@ static void lhLog(const char *fmt, ...)
     char e[360]; int n = snprintf(e, sizeof e, "%llu.%03llu %s\n", ms / 1000, ms % 1000, line);
     if (n <= 0) return;
     size_t k = (size_t)n < sizeof e ? (size_t)n : sizeof e - 1;
+    IOLockLock(gLogLock);
     if (gLogLen + k >= sizeof gLog) {
         size_t drop = gLogLen + k - sizeof gLog + 2048; if (drop > gLogLen) drop = gLogLen;
-        memmove(gLog, gLog + drop, gLogLen - drop); gLogLen -= drop;
+        memmove(gLog, gLog + drop, gLogLen - drop); gLogLen -= drop; gLogBase += drop;
     }
     memcpy(gLog + gLogLen, e, k); gLogLen += k; gLog[gLogLen] = 0;
+    IOLockUnlock(gLogLock);
 }
 
 // ---- ACPI ----
@@ -104,7 +110,10 @@ static IOReturn dsm(const char *path, const char *uuid, uint32_t rev, uint32_t f
     char name[48]; snprintf(name, sizeof name, "_DSM %.8s f%u a0x%x", uuid, func, arg);
     IOACPIPlatformDevice *dev = acpiDev(path);
     IOReturn r = kIOReturnNotFound;
-    if (dev) {
+    if (!args[0] || !args[1] || !args[2] || !args[3]) {
+        lhLog("%s: out of memory for the _DSM arguments", path); r = kIOReturnNoMemory;
+        if (dev) dev->release();
+    } else if (dev) {
         OSObject *res = nullptr;
         r = dev->evaluateObject("_DSM", &res, args, 4);
         char rv[160]; fmtResult(res, rv, sizeof rv);
@@ -122,6 +131,13 @@ static IOReturn dsm(const char *path, const char *uuid, uint32_t rev, uint32_t f
 
 // ---- PCI ----
 
+// the path has to END with the suffix: the root port's path is also the start of its child's path (the GPU)
+static bool pathEndsWith(const char *path, const char *suffix)
+{
+    size_t n = strlen(path), k = strlen(suffix);
+    return k > 0 && k <= n && !strcmp(path + n - k, suffix);
+}
+
 static IOPCIDevice *pciByAcpi(const char *suffix)
 {
     IOPCIDevice *found = nullptr;
@@ -130,7 +146,7 @@ static IOPCIDevice *pciByAcpi(const char *suffix)
             while (OSObject *o = it->getNextObject()) {
                 IOPCIDevice *d = OSDynamicCast(IOPCIDevice, o);
                 OSString *ap = d ? OSDynamicCast(OSString, d->getProperty("acpi-path")) : nullptr;
-                if (ap && strnstr(ap->getCStringNoCopy(), suffix, ap->getLength() + 1)) { found = d; found->retain(); break; }
+                if (ap && pathEndsWith(ap->getCStringNoCopy(), suffix)) { found = d; found->retain(); break; }
             }
             it->release();
         }
@@ -154,7 +170,8 @@ static bool nvidiaPresent()
     return nv;
 }
 
-static const char *const kRP01 = "/PC00@0/RP01@60000";
+// the end of the acpi-path property of the root port: the GPU below it reads IOACPIPlane:/_SB/PC00/RP01@60000/PXSX@0
+static const char *const kRP01 = "/PC00/RP01@60000";
 
 // root port link: Link Control 0x50 (bit 4 Link Disable), Link Status 0x52 (bit 13 data link active), slot status
 static void rp01Link()
@@ -180,21 +197,27 @@ static void setLdis(bool on)
 
 // N-207 found Link Disable set some time after boot; this records when, so the culprit can be named
 static thread_call_t gWatch;
+static void watchStep();
 static int gWatchLeft;
+static volatile int gWatchStop, gWatchBusy;	// _stop sets the first; the callback holds the second while it runs
 static uint32_t gWatchLast = 0xffffffff;
 static void watchFire(thread_call_param_t, thread_call_param_t)
+{
+    __atomic_add_fetch(&gWatchBusy, 1, __ATOMIC_SEQ_CST);
+    if (!__atomic_load_n(&gWatchStop, __ATOMIC_SEQ_CST)) watchStep();
+    __atomic_sub_fetch(&gWatchBusy, 1, __ATOMIC_SEQ_CST);
+}
+static void watchStep()
 {
     if (IOPCIDevice *rp = pciByAcpi(kRP01)) {
         uint32_t v = (uint32_t)rp->configRead16(0x50) | ((uint32_t)rp->configRead16(0x52) << 16);
         if (v != gWatchLast) {
-            IOLockLock(gLock);
             lhLog("watch RP01 linkctl 0x%04x (LDIS %u) linkstat 0x%04x (DLLA %u)", v & 0xffff, (v >> 4) & 1, v >> 16, (v >> 29) & 1);
-            IOLockUnlock(gLock);
             gWatchLast = v;
         }
         rp->release();
     }
-    if (--gWatchLeft > 0) {
+    if (--gWatchLeft > 0 && !__atomic_load_n(&gWatchStop, __ATOMIC_SEQ_CST)) {
         uint64_t dl; clock_interval_to_deadline(500, kMillisecondScale, &dl);
         thread_call_enter_delayed(gWatch, dl);
     }
@@ -266,7 +289,8 @@ static bool readOnly(const char *name, IOItemCount na, uint64_t a0)
 static bool readOnlyDsm(const char *uuid, uint32_t func, uint32_t arg)
 {
     if (func == 0) return true;	// the support list of any _DSM
-    if (!strcasecmp(uuid, kJT) && (func == 1 || (func == 3 && (arg & 7) == 0))) return true;
+    // JT func 3 reads only with Arg3 == 0: the firmware stores all of Arg3 and acts on bits 14 to 18 (DFGC, GPCX) too
+    if (!strcasecmp(uuid, kJT) && (func == 1 || (func == 3 && arg == 0))) return true;
     return false;
 }
 
@@ -283,7 +307,11 @@ static void command(char *cmd)
     if (!strcmp(tok[0], "probe")) { probeAll(); return; }
     if (!strcmp(tok[0], "nv")) { lhLog("NVIDIA GPU on PCI: %s", nvidiaPresent() ? "yes" : "no"); return; }
     if (!strcmp(tok[0], "link")) { rp01Link(); return; }
-    if (!strcmp(tok[0], "rescan")) { rescanRp01(); return; }
+    if (!strcmp(tok[0], "rescan")) {	// a rescan under a powered root port publishes the GPU, so it needs arming
+        if (!gArmed) lhLog("refused: rescan enumerates the root port; boot with legionhybrid=arm");
+        else rescanRp01();
+        return;
+    }
     if (!strcmp(tok[0], "ldis") && nt == 2) {
         if (!gArmed) lhLog("refused: ldis changes the root port; boot with legionhybrid=arm");
         else setLdis(tok[1][0] == '1');
@@ -291,7 +319,7 @@ static void command(char *cmd)
     }
     if (!strcmp(tok[0], "cfg") && nt >= 3) {	// cfg <acpi-path suffix> <offset> [1|2|4]
         IOPCIDevice *d = pciByAcpi(tok[1]);
-        if (!d) { lhLog("cfg: no IOPCIDevice with acpi-path containing %s", tok[1]); return; }
+        if (!d) { lhLog("cfg: no IOPCIDevice with acpi-path ending in %s", tok[1]); return; }
         uint32_t off = (uint32_t)strtoul(tok[2], nullptr, 0), w = nt > 3 ? (uint32_t)strtoul(tok[3], nullptr, 0) : 4;
         uint32_t v = w == 1 ? d->configRead8(off) : w == 2 ? d->configRead16(off) : d->configRead32(off);
         lhLog("cfg %s +0x%x/%u = 0x%x", tok[1], off, w, v);
@@ -301,8 +329,11 @@ static void command(char *cmd)
     if (!strcmp(tok[0], "eval") && nt >= 3) {	// eval <path> <name> [ints]
         OSObject *args[8] = {}; IOItemCount na = 0;
         for (int i = 3; i < nt && na < 8; i++) args[na++] = OSNumber::withNumber(strtouq(tok[i], nullptr, 0), 64);
-        uint64_t a0 = na ? OSDynamicCast(OSNumber, args[0])->unsigned64BitValue() : 0;
-        if (!gArmed && !readOnly(tok[2], na, a0)) lhLog("refused: %s can change state; boot with legionhybrid=arm", tok[2]);
+        bool have = true;
+        for (IOItemCount i = 0; i < na; i++) if (!args[i]) have = false;
+        uint64_t a0 = na && have ? OSDynamicCast(OSNumber, args[0])->unsigned64BitValue() : 0;
+        if (!have) lhLog("eval: out of memory for the arguments");
+        else if (!gArmed && !readOnly(tok[2], na, a0)) lhLog("refused: %s can change state; boot with legionhybrid=arm", tok[2]);
         else evalLog(tok[1], tok[2], args, na);
         for (IOItemCount i = 0; i < na; i++) OSSafeReleaseNULL(args[i]);
         return;
@@ -314,7 +345,7 @@ static void command(char *cmd)
         else dsm(tok[1], tok[2], rev, func, arg);
         return;
     }
-    lhLog("usage: probe | nv | link | rescan | ldis 0|1 | cfg <acpi suffix> <off> [w] | eval <path> <name> [ints] | "
+    lhLog("usage: probe | nv | link | rescan (armed) | ldis 0|1 (armed) | cfg <acpi suffix> <off> [w] | eval <path> <name> [ints] | "
           "dsm <path> <uuid> <rev> <func> [arg]");
 }
 
@@ -330,46 +361,75 @@ static int lh_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 }
 static int lh_log_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
 {
-    return SYSCTL_OUT(req, gLog, gLogLen + 1);
+    IOLockLock(gLogLock);
+    int err = SYSCTL_OUT(req, gLog, gLogLen + 1);
+    IOLockUnlock(gLogLock);
+    return err;
+}
+// bytes dropped from the front of the log so far: log offset 0 is byte gLogBase of everything ever logged
+static int lh_logbase_sysctl(struct sysctl_oid *, void *, int, struct sysctl_req *req)
+{
+    IOLockLock(gLogLock);
+    uint64_t v = gLogBase;
+    IOLockUnlock(gLogLock);
+    return SYSCTL_OUT(req, &v, sizeof v);
 }
 SYSCTL_PROC(_debug, OID_AUTO, legionhybrid, CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, lh_sysctl, "A",
             "LegionHybrid command: probe | nv | link | rescan | cfg | eval | dsm");
 SYSCTL_PROC(_debug, OID_AUTO, legionhybrid_log, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, lh_log_sysctl, "A",
             "LegionHybrid log");
-SYSCTL_INT(_debug, OID_AUTO, legionhybrid_armed, CTLFLAG_RD | CTLFLAG_LOCKED, (int *)&gArmed, 0, "1 when state-changing commands are allowed");
+SYSCTL_PROC(_debug, OID_AUTO, legionhybrid_logbase, CTLTYPE_QUAD | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, lh_logbase_sysctl, "Q",
+            "LegionHybrid log: bytes dropped from its front so far");
+SYSCTL_INT(_debug, OID_AUTO, legionhybrid_armed, CTLFLAG_RD | CTLFLAG_LOCKED, &gArmed, 0, "1 when state-changing commands are allowed");
 
 static void lhRegister()
 {
     sysctl_register_oid(&sysctl__debug_legionhybrid);
     sysctl_register_oid(&sysctl__debug_legionhybrid_log);
+    sysctl_register_oid(&sysctl__debug_legionhybrid_logbase);
     sysctl_register_oid(&sysctl__debug_legionhybrid_armed);
 }
 static void lhUnregister()
 {
     sysctl_unregister_oid(&sysctl__debug_legionhybrid);
     sysctl_unregister_oid(&sysctl__debug_legionhybrid_log);
+    sysctl_unregister_oid(&sysctl__debug_legionhybrid_logbase);
     sysctl_unregister_oid(&sysctl__debug_legionhybrid_armed);
 }
 
 extern "C" kern_return_t _start(kmod_info_t *, void *)
 {
     char v[8] = {};
-    gLock = IOLockAlloc();
-    if (!gLock) return KERN_FAILURE;
+    gLock = IOLockAlloc(); gLogLock = IOLockAlloc();
+    if (!gLock || !gLogLock) { if (gLock) IOLockFree(gLock); if (gLogLock) IOLockFree(gLogLock); return KERN_FAILURE; }
     gArmed = PE_parse_boot_argn("legionhybrid", v, sizeof v) && !strncmp(v, "arm", 3);
     lhRegister();
+    lhLog("LegionHybrid 0.2 loaded, %s", gArmed ? "ARMED (state-changing commands allowed)" : "read-only");
+    gWatchStop = 0;
     if ((gWatch = thread_call_allocate(watchFire, nullptr)) != nullptr) {
         gWatchLeft = 600;	// 5 minutes at 500 ms
         thread_call_enter(gWatch);
     }
-    lhLog("LegionHybrid 0.2 loaded, %s", gArmed ? "ARMED (state-changing commands allowed)" : "read-only");
     return KERN_SUCCESS;
 }
 extern "C" kern_return_t _stop(kmod_info_t *, void *)
 {
     lhUnregister();
-    if (gWatch) { gWatchLeft = 0; thread_call_cancel_wait(gWatch); thread_call_free(gWatch); }
-    IOLockFree(gLock);
+    if (gWatch) {
+        // thread_call_cancel_wait is private KPI. In its place: stop the callback from re-arming, cancel, wait until
+        // it is not running, and free; thread_call_free refuses while the call is still queued, so try again.
+        __atomic_store_n(&gWatchStop, 1, __ATOMIC_SEQ_CST);
+        for (;;) {
+            thread_call_cancel(gWatch);
+            if (__atomic_load_n(&gWatchBusy, __ATOMIC_SEQ_CST) == 0 && thread_call_free(gWatch)) break;
+            IOSleep(10);
+        }
+        gWatch = nullptr;
+        // a callback that thread_call has dequeued but that has not raised gWatchBusy yet is not seen above, and
+        // thread_call_free does not wait for it. Give it time to finish; this narrows the race, it does not close it.
+        IOSleep(10);
+    }
+    IOLockFree(gLock); IOLockFree(gLogLock);
     return KERN_SUCCESS;
 }
 
